@@ -1,6 +1,6 @@
 # Pinned by digest so a moved tag cannot change what the build starts from. Dependabot's docker
 # entry bumps the tag and the digest together.
-FROM node:22.23.4-alpine@sha256:0e1754758c2df4cfa3e68d59e2e1b7374bb7fd9ea6328eaaacf15cc934af8202 AS base
+FROM node:22.23.5-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS base
 
 # Install dependencies only when needed
 FROM base AS deps
