@@ -9,6 +9,10 @@ moved. Which API a console works against is stated per release instead.
 
 ## [Unreleased]
 
+## [1.16.0] - 2026-12-05
+
+**Speaks API contracts 1 to 17, which covers barakoCMS 4.0.1 to 5.10.0.** On barakoCMS 5.0.0 and later, Settings export and import go through the config routes and need the `manage_config` capability (import also needs `import_content`), so a role that could import in 1.15.0 may see the buttons disabled.
+
 ### Added
 
 - A content type's page lists its field changes (renames, conversions, removals and recomputes), newest first. A change that finished with skips shows the entries it passed over and can be retried. The list refreshes while a change is running, and an API without the route (or a caller who cannot manage types) leaves the panel out.
@@ -1080,7 +1084,8 @@ from a commit anyone can point at.
 - The npm package is `barakobrew`, not `admin`, and carries a real version. It is what appears in
   `npm audit`, the SBOM, and every CI log line.
 
-[Unreleased]: https://github.com/BaryoDev/barakoBrew/compare/v1.15.0...HEAD
+[Unreleased]: https://github.com/BaryoDev/barakoBrew/compare/v1.16.0...HEAD
+[1.16.0]: https://github.com/BaryoDev/barakoBrew/releases/tag/v1.16.0
 [1.15.0]: https://github.com/BaryoDev/barakoBrew/releases/tag/v1.15.0
 [1.11.4]: https://github.com/BaryoDev/barakoBrew/releases/tag/v1.11.4
 [1.14.0]: https://github.com/BaryoDev/barakoBrew/releases/tag/v1.14.0
