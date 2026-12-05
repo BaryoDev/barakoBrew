@@ -19,6 +19,10 @@ moved. Which API a console works against is stated per release instead.
 - The quickstart starts console 1.15.0 by default.
 - Settings, Export and import uses the config routes on a core that has them (API contract 8 or above, barakoCMS 5.0.0 and later). On those cores the buttons need the `manage_config` capability (import also needs `import_content`), so a role that could import before may now see them disabled, with the reason beside them. A file saved by the config export can be imported, including one with a section left out, and an export that could not hold every entry says so. Errors now show as a list of lines. Older cores keep the portability routes.
 
+### Security
+
+- The image builds on `node:22.23.5-alpine` (Alpine 3.25). The 1.15.0 image's base carries openssl (CVE-2026-107494, CVE-2026-124709) and busybox (CVE-2026-140044) versions with High findings that Alpine has fixed.
+
 ## [1.15.0] - 2026-11-26
 
 **Speaks API contracts 1 to 17, which covers barakoCMS 4.0.1 to 5.10.0.** Visual parts and the
