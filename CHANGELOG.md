@@ -9,6 +9,10 @@ moved. Which API a console works against is stated per release instead.
 
 ## [Unreleased]
 
+### Changed
+
+- The quickstart starts console 1.16.0 by default.
+
 ## [1.16.0] - 2026-12-05
 
 **Speaks API contracts 1 to 17, which covers barakoCMS 4.0.1 to 5.10.0.** On barakoCMS 5.0.0 and later, Settings export and import go through the config routes and need the `manage_config` capability (import also needs `import_content`), so a role that could import in 1.15.0 may see the buttons disabled.
