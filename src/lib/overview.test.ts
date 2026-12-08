@@ -1,8 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { BAR_DAYS, binBuckets, changeBetween, changeOver, durationMs, keptSince, firstName, greeting, runnerState, sparkBars, systemVerdict, todayLabel } from './overview';
+import { BAR_DAYS, binBuckets, changeBetween, durationMs, keptSince, firstName, greeting, runnerState, systemVerdict, todayLabel, windowParams } from './overview';
 
 const NOW = Date.parse('2026-10-21T12:00:00Z');
-const daysAgo = (d: number) => ({ createdAt: new Date(NOW - d * 86_400_000).toISOString() });
 
 describe('greeting', () => {
     it('follows the hour', () => {
@@ -18,54 +17,17 @@ describe('firstName', () => {
     });
 });
 
-describe('sparkBars', () => {
-    it('puts each row in its slice, oldest first', () => {
-        const bars = sparkBars([daysAgo(0.1), daysAgo(0.2), daysAgo(29.9)], 30, NOW);
-        expect(bars).toHaveLength(12);
-        expect(bars[11]).toBe(2);
-        expect(bars[0]).toBe(1);
-        expect(bars.reduce((a, b) => a + b, 0)).toBe(3);
+describe('windowParams', () => {
+    it('asks for 7 and 30 days as core ranges', () => {
+        expect(windowParams(7, NOW)).toEqual({ range: '7d' });
+        expect(windowParams(30, NOW)).toEqual({ range: '30d' });
     });
 
-    it('drops rows outside the range', () => {
-        const bars = sparkBars([daysAgo(40)], 30, NOW);
-        expect(bars.every((n) => n === 0)).toBe(true);
-    });
-});
-
-describe('changeOver', () => {
-    const sample = (rows: { createdAt: string }[], hasNextPage = false) => ({ rows, totalItems: rows.length, hasNextPage });
-
-    const many = (inside: number, before: number) => [
-        ...Array.from({ length: inside }, () => daysAgo(1)),
-        ...Array.from({ length: before }, () => daysAgo(8)),
-    ];
-
-    it('is the percent change against the range before, once that range is big enough to mean it', () => {
-        expect(changeOver(sample(many(30, 20)), 7, NOW)).toEqual({ text: '+50% vs prior', direction: 'up' });
-        expect(changeOver(sample(many(10, 30)), 7, NOW)).toEqual({ text: '−67% vs prior', direction: 'down' });
-    });
-
-    it('tells a small range as a count of more or fewer', () => {
-        expect(changeOver(sample(many(3, 6)), 7, NOW)).toEqual({ text: '3 fewer', direction: 'down' });
-        expect(changeOver(sample(many(5, 4)), 7, NOW)).toEqual({ text: '1 more', direction: 'up' });
-    });
-
-    it('says how many arrived when there was nothing before', () => {
-        expect(changeOver(sample([daysAgo(1), daysAgo(2)]), 7, NOW)).toEqual({ text: '2 new', direction: 'up' });
-    });
-
-    it('says No change when the two ranges match', () => {
-        expect(changeOver(sample(many(4, 4)), 7, NOW)).toEqual({ text: 'No change', direction: 'flat' });
-        expect(changeOver(sample([]), 7, NOW)).toEqual({ text: 'No change', direction: 'flat' });
-    });
-
-    it('is null when a full page stops short of the range before', () => {
-        expect(changeOver(sample([daysAgo(1), daysAgo(3)], true), 7, NOW)).toBeNull();
-    });
-
-    it('reads a full page that reaches back far enough', () => {
-        expect(changeOver(sample([daysAgo(1), daysAgo(20)], true), 7, NOW)).not.toBeNull();
+    it('asks for 90 days as a from and a to exactly 90 days apart, ending at the clock it was given', () => {
+        const { from, to, range } = windowParams(90, NOW);
+        expect(range).toBeUndefined();
+        expect(Date.parse(to)).toBe(NOW);
+        expect(Date.parse(to) - Date.parse(from)).toBe(90 * 86_400_000);
     });
 });
 

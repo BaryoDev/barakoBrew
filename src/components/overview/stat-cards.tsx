@@ -1,12 +1,12 @@
 'use client';
 
-import { useState } from 'react';
 import Link from 'next/link';
 import { Skeleton } from '@/components/ui/skeleton';
 import { IconArrowRight } from '@/components/icons';
-import { useEntrySample, useRunSample } from '@/hooks/use-overview';
+import { useRunSample } from '@/hooks/use-overview';
+import { useEntryWindow, type EntryCount } from '@/hooks/use-entry-window';
 import { useRunWindow, type RunCount } from '@/hooks/use-run-window';
-import { changeBetween, changeOver, sparkBars, type Change, type Range, type Sample } from '@/lib/overview';
+import { changeBetween, type Change, type Range } from '@/lib/overview';
 import { cn } from '@/lib/utils';
 
 export type StatTone = 'normal' | 'alert';
@@ -127,35 +127,29 @@ export function StatCard({ label, href, state, value, bars, change, caption, ton
   );
 }
 
-function fromSample(sample: Sample | undefined, range: Range, now: number) {
-  if (!sample) return { bars: undefined, change: null };
-  return { bars: sparkBars(sample.rows, range, now), change: changeOver(sample, range, now) };
-}
-
 /**
- * Published and Drafts read the totals of their lists, with bars and a change drawn from the newest
- * page of each. Workflow runs and Failures read the run counts of the range from one request to
- * GET /api/workflow-runs, with the bars from its series and the change against the window before it.
- * Each of those two is unknown when that read is missing, refused, failing or from a core that
- * does not count a window, and the other cards go on as they are.
+ * Published and Drafts read the entry counts of the range from one request to
+ * GET /api/contents/counts, and Workflow runs and Failures read the run counts of the range from one
+ * request to GET /api/workflow-runs. Each pair has the bars from the series of its read and the
+ * change against the window before it when core sent one. A pair is unknown when its read is
+ * missing, refused, failing or from a core that does not count a window, and the other pair goes on.
+ * An entry count says why when it is unknown.
  *
- * Core removes old runs, so a window can be partly gone, and a count of what is left is a different
- * number from a count of the range. A card whose window is not whole is unknown, with the reason
- * core's retention gives, and no change is drawn against an earlier window that is not whole.
+ * Core removes old runs, so a run window can be partly gone, and a count of what is left is a
+ * different number from a count of the range. A run card whose window is not whole is unknown, with
+ * the reason core's retention gives, and no change is drawn against an earlier window that is not
+ * whole. Entries are not removed, so an entry count has no such case.
  */
-export function StatCards({ range, now: fixedNow }: { range: Range; now?: number }) {
-  const [mounted] = useState(() => Date.now());
-  const now = fixedNow ?? mounted;
-  const published = useEntrySample('Published');
-  const drafts = useEntrySample('Draft');
+export function StatCards({ range }: { range: Range }) {
+  const entries = useEntryWindow(range);
   const counts = useRunWindow(range);
   // Only to pick which status the Failures card opens. The number on the card is the window's. The
   // reads are the ones Needs you makes, so they are shared.
   const failedRuns = useRunSample('Failed');
   const partialRuns = useRunSample('PartiallyFailed');
 
-  const stateOf = (q: { isError: boolean; data: Sample | undefined }) =>
-    q.isError ? 'error' : q.data ? 'ready' : 'loading';
+  const entryState = (count: EntryCount | undefined) =>
+    entries.isError || (count && !count.known) ? 'unknown' : entries.data ? 'ready' : 'loading';
   // A number the window did not give is unknown whatever the reason: route, permission, older core,
   // or runs that retention removed.
   const windowState = (count: RunCount | undefined) =>
@@ -165,8 +159,15 @@ export function StatCards({ range, now: fixedNow }: { range: Range; now?: number
         ? 'ready'
         : 'loading';
 
-  const pub = fromSample(published.data, range, now);
-  const dra = fromSample(drafts.data, range, now);
+  const publishedCount = entries.data?.published;
+  const draftCount = entries.data?.drafts;
+  const pub = publishedCount?.known ? publishedCount : undefined;
+  const dra = draftCount?.known ? draftCount : undefined;
+  // A read that failed has no counts to say why, so it says so.
+  const entryReason = (c: EntryCount | undefined) => (c && !c.known ? c.reason : entries.isError ? 'The entry counts could not be read' : undefined);
+  // Types core could not count are left out of both numbers, and the card says which.
+  const left = entries.data?.uncountedTypes ?? [];
+  const leftOut = left.length > 0 ? ` Core left out ${left.length === 1 ? 'a type' : 'types'} it could not count: ${left.join(', ')}.` : '';
   const counted = counts.data?.available ? counts.data : undefined;
   const known = (c: RunCount | undefined) => (c?.known ? c : undefined);
   const runs = known(counted?.runs);
@@ -181,22 +182,24 @@ export function StatCards({ range, now: fixedNow }: { range: Range; now?: number
       <StatCard
         label="Published"
         href="/content?status=Published"
-        state={stateOf(published)}
-        value={published.data?.totalItems}
-        bars={pub.bars}
-        change={pub.change}
-        source="Entries list"
-        sourceNote="From the entries list: every entry with status Published."
+        state={entryState(publishedCount)}
+        value={pub?.current}
+        bars={pub?.bars}
+        change={change(pub)}
+        reason={entryReason(publishedCount)}
+        source={`Created in ${range} days, now published`}
+        sourceNote={`From the entry counts for the last ${range} days: entries created in that time that are now Published. The list this card opens shows every Published entry.${leftOut}`}
       />
       <StatCard
         label="Drafts"
         href="/content?status=Draft"
-        state={stateOf(drafts)}
-        value={drafts.data?.totalItems}
-        bars={dra.bars}
-        change={dra.change}
-        source="Entries list"
-        sourceNote="From the entries list: every entry with status Draft."
+        state={entryState(draftCount)}
+        value={dra?.current}
+        bars={dra?.bars}
+        change={change(dra)}
+        reason={entryReason(draftCount)}
+        source={`Created in ${range} days, still a draft`}
+        sourceNote={`From the entry counts for the last ${range} days: entries created in that time that are still Draft. Scheduled entries are not counted. The list this card opens shows every Draft entry.${leftOut}`}
       />
       <StatCard
         label="Workflow runs"
