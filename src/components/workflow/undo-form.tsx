@@ -1,5 +1,7 @@
 'use client';
 
+import { useState } from 'react';
+import { readsAsCredential } from '@/lib/credential-names';
 import { groupActions } from '@/lib/workflow-action-groups';
 import type { OfferedOutput } from '@/lib/workflow-outputs';
 import type { WorkflowActionMetadata, WorkflowCompensation } from '@/types/workflow';
@@ -22,6 +24,7 @@ const NOT_AN_UNDO = 'Conditional';
  */
 export function UndoForm({
   id,
+  position,
   catalog,
   credentialParts,
   outputs,
@@ -29,12 +32,19 @@ export function UndoForm({
   onChange,
 }: {
   id: string;
+  /** Where the action this undoes runs, from zero. */
+  position: number;
   catalog: WorkflowActionMetadata[];
   credentialParts: readonly string[];
   outputs: OfferedOutput[];
   value: WorkflowCompensation | null;
   onChange: (value: WorkflowCompensation | null) => void;
 }) {
+  // The undo as it arrived. The API keeps a stored secret only for an undo that comes back the same,
+  // so what the author has changed since decides what the Secret input says.
+  const [saved] = useState(value);
+  const n = position + 1;
+
   if (value === null) {
     return (
       <div className="flex items-center justify-between gap-2">
@@ -43,6 +53,7 @@ export function UndoForm({
           type="button"
           variant="outline"
           size="sm"
+          aria-label={`Add an undo for action ${n}`}
           onClick={() => onChange({ type: '', parameters: {} })}
         >
           <IconPlus />
@@ -63,7 +74,7 @@ export function UndoForm({
   };
 
   return (
-    <div role="group" aria-label="Undo" className="space-y-3 rounded-md border border-dashed p-3">
+    <div role="group" aria-label={`Undo of action ${n}`} className="space-y-3 rounded-md border border-dashed p-3">
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-medium">Undo with</span>
         <div className="flex items-center gap-2">
@@ -71,7 +82,7 @@ export function UndoForm({
             groups={kinds}
             value={value.type}
             placeholder="Choose an action"
-            label="Undo action kind"
+            label={`Undo action kind for action ${n}`}
             className="w-44"
             onPick={pick}
           />
@@ -79,7 +90,7 @@ export function UndoForm({
             type="button"
             variant="ghost"
             size="icon"
-            aria-label="Remove the undo"
+            aria-label={`Remove the undo of action ${n}`}
             onClick={() => onChange(null)}
           >
             <IconTrash className="size-3.5" />
@@ -90,12 +101,15 @@ export function UndoForm({
       {value.type && (
         <ActionParameterFields
           idPrefix={`${id}-undo`}
+          place={`the undo of action ${n}`}
           actionType={value.type}
           meta={meta}
           parameters={value.parameters}
           credentialParts={credentialParts}
           outputs={outputs}
-          secretStored={value.secretSet === true}
+          storedSecret={
+            value.secretSet ? (changedSince(saved, value, credentialParts) ? 'retype' : 'kept') : undefined
+          }
           onParam={(key, text) =>
             onChange({ ...value, parameters: { ...value.parameters, [key]: text } })
           }
@@ -103,4 +117,18 @@ export function UndoForm({
       )}
     </div>
   );
+}
+
+/** Whether the undo differs from `saved` in kind or in any parameter that is not a credential. */
+function changedSince(
+  saved: WorkflowCompensation | null,
+  now: WorkflowCompensation,
+  credentialParts: readonly string[]
+): boolean {
+  if (!saved || saved.type !== now.type) return true;
+  const plain = (undo: WorkflowCompensation) =>
+    Object.entries(undo.parameters).filter(([name]) => !readsAsCredential(name, credentialParts));
+  const before = plain(saved);
+  const after = plain(now);
+  return before.length !== after.length || before.some(([k, v]) => now.parameters[k] !== v);
 }

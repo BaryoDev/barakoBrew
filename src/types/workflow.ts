@@ -69,6 +69,11 @@ export interface WorkflowActionMetadata {
      * an API older than the field.
      */
     group?: string | null;
+    /**
+     * The parameters the action fills in itself, which reach it with their `{{...}}` text as
+     * written, so an earlier output is not read there. Absent from an API before it was listed.
+     */
+    selfResolvedParameters?: string[];
 }
 
 export interface TemplateVariable {

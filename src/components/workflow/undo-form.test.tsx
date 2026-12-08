@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeAll } from 'vitest';
 import { useState } from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { WorkflowActionMetadata, WorkflowCompensation } from '@/types/workflow';
-import { offeredOutputs } from '@/lib/workflow-outputs';
+import { offeredOutputs, withOutputFields } from '@/lib/workflow-outputs';
 import { UndoForm } from './undo-form';
 
 beforeAll(() => {
@@ -36,7 +36,8 @@ function Harness({
   const [value, setValue] = useState(initial);
   return (
     <UndoForm
-      id="action-0"
+      id="action-1"
+      position={1}
       catalog={CATALOG}
       credentialParts={['secret']}
       outputs={outputs}
@@ -50,7 +51,7 @@ function Harness({
 }
 
 async function chooseKind(option: string) {
-  fireEvent.keyDown(screen.getByRole('combobox', { name: 'Undo action kind' }), { key: 'ArrowDown' });
+  fireEvent.keyDown(screen.getByRole('combobox', { name: 'Undo action kind for action 2' }), { key: 'ArrowDown' });
   const item = await within(await screen.findByRole('listbox')).findByRole('option', { name: option });
   fireEvent.keyDown(item, { key: 'Enter' });
   await waitFor(() => expect(screen.queryByRole('listbox')).not.toBeInTheDocument());
@@ -60,14 +61,14 @@ describe('the undo form', () => {
   it('says nothing undoes an action until one is added', () => {
     render(<Harness initial={null} seen={vi.fn()} />);
     expect(screen.getByText('Nothing undoes this action.')).toBeInTheDocument();
-    expect(screen.queryByRole('group', { name: 'Undo' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: 'Undo of action 2' })).not.toBeInTheDocument();
   });
 
   it('adds an undo of a kind from the catalog, with that kind own parameters', async () => {
     const seen = vi.fn();
     render(<Harness initial={null} seen={seen} />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Add an undo' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add an undo for action 2' }));
     await chooseKind('VoidInvoice');
     fireEvent.change(screen.getByLabelText(/^InvoiceId/), { target: { value: 'INV-7' } });
 
@@ -76,7 +77,7 @@ describe('the undo form', () => {
 
   it('lists the catalog kinds but not a Conditional, which the API refuses as an undo', async () => {
     render(<Harness initial={{ type: '', parameters: {} }} seen={vi.fn()} />);
-    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Undo action kind' }), { key: 'ArrowDown' });
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Undo action kind for action 2' }), { key: 'ArrowDown' });
 
     const options = within(await screen.findByRole('listbox')).getAllByRole('option');
     expect(options.map((o) => o.textContent)).toEqual(['Webhook', 'VoidInvoice']);
@@ -86,21 +87,24 @@ describe('the undo form', () => {
     const seen = vi.fn();
     render(<Harness initial={{ type: 'VoidInvoice', parameters: { InvoiceId: 'INV-7' } }} seen={seen} />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Remove the undo' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove the undo of action 2' }));
 
     expect(seen).toHaveBeenLastCalledWith(null);
-    expect(screen.getByRole('button', { name: 'Add an undo' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Add an undo for action 2' })).toBeInTheDocument();
   });
 
   it('offers the outputs it is given in each parameter, as the text they insert', async () => {
-    const outputs = offeredOutputs([{ capture: ['reference'] }, { capture: ['total'] }], 1, true);
+    const outputs = offeredOutputs([{ type: 'PostInvoice', capture: ['reference'] }, { type: 'Webhook', capture: ['total'] }], 1, true);
     render(<Harness initial={{ type: 'VoidInvoice', parameters: { InvoiceId: '' } }} seen={vi.fn()} outputs={outputs} />);
 
-    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Insert an earlier output into InvoiceId' }), {
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Insert an earlier output into InvoiceId in the undo of action 2' }), {
       key: 'ArrowDown',
     });
     const options = within(await screen.findByRole('listbox')).getAllByRole('option');
-    expect(options.map((o) => o.textContent)).toEqual(['{{actions.0.reference}}', '{{actions.1.total}}']);
+    expect(options.map((o) => o.textContent)).toEqual([
+      'Action 1, PostInvoice: {{actions.0.reference}}',
+      'Action 2, Webhook: {{actions.1.total}}',
+    ]);
   });
 
   describe('a stored secret', () => {
@@ -127,16 +131,47 @@ describe('the undo form', () => {
       expect(screen.getByText(/never shown again/)).toBeInTheDocument();
     });
 
-    it('stays set while another parameter is edited, and the blank input sends no Secret', () => {
+    it('keeps the stored one while nothing else changes, and a blank Secret is not sent', () => {
       const seen = vi.fn();
       render(<Harness initial={stored} seen={seen} />);
 
+      // Typed and cleared again: the Secret key is there and blank, and nothing else moved.
+      fireEvent.change(screen.getByLabelText(/^Secret/), { target: { value: 'x' } });
+      fireEvent.change(screen.getByLabelText(/^Secret/), { target: { value: '' } });
+
+      expect(screen.getByText('Set')).toBeInTheDocument();
+      expect(screen.getByText(/Leave this blank to keep it/)).toBeInTheDocument();
+      const last = seen.mock.lastCall![0] as WorkflowCompensation;
+      const sent = withOutputFields({ type: 'Webhook', parameters: {}, compensate: last }, CATALOG[0], true);
+      expect(sent.compensate).toEqual({ type: 'Webhook', parameters: { Url: 'https://undo.example/hook' } });
+      expect(sent.compensate!.parameters).not.toHaveProperty('Secret');
+    });
+
+    it('says to type it again once another parameter of the undo changes, and stops showing it as kept', () => {
+      render(<Harness initial={stored} seen={vi.fn()} />);
+
       fireEvent.change(screen.getByLabelText(/^Url/), { target: { value: 'https://undo.example/other' } });
 
-      const last = seen.mock.lastCall![0] as WorkflowCompensation;
-      expect(last.secretSet).toBe(true);
-      expect(last.parameters).toEqual({ Url: 'https://undo.example/other' });
-      expect(last.parameters).not.toHaveProperty('Secret');
+      expect(screen.queryByText('Set')).not.toBeInTheDocument();
+      expect(screen.queryByText(/Leave this blank to keep it/)).not.toBeInTheDocument();
+      expect(screen.getByText(/This undo changed, so the stored secret is not kept\. Type the secret again/)).toBeInTheDocument();
+    });
+
+    it('is kept again when the changed parameter is put back', () => {
+      render(<Harness initial={stored} seen={vi.fn()} />);
+
+      fireEvent.change(screen.getByLabelText(/^Url/), { target: { value: 'https://undo.example/other' } });
+      fireEvent.change(screen.getByLabelText(/^Url/), { target: { value: 'https://undo.example/hook' } });
+
+      expect(screen.getByText('Set')).toBeInTheDocument();
+    });
+
+    it('does not count typing a new secret as a change to the undo', () => {
+      render(<Harness initial={stored} seen={vi.fn()} />);
+
+      fireEvent.change(screen.getByLabelText(/^Secret/), { target: { value: 'fresh' } });
+
+      expect(screen.getByText('Set')).toBeInTheDocument();
     });
 
     it('is replaced by typing a new one, which goes in the parameters', () => {

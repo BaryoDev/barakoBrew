@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import {
@@ -25,8 +25,11 @@ import {
   offeredOutputs,
   OUTPUTS_CONTRACT,
   readersAfterRemoving,
+  readersOfOutput,
+  readsOutputs,
   withOutputFields,
   type AffectedReader,
+  type ScansParameter,
 } from '@/lib/workflow-outputs';
 import type {
   TriggerEvent,
@@ -73,7 +76,11 @@ export default function NewWorkflowPage() {
   const [triggerEvent, setTriggerEvent] = useState<TriggerEvent>('Created');
   const [conditions, setConditions] = useState<{ field: string; value: string }[]>([]);
   const [actions, setActions] = useState<WorkflowAction[]>([]);
-  const [removal, setRemoval] = useState<{ index: number; readers: AffectedReader[] } | null>(null);
+  // One id per action, so a row keeps its own typed text when the ones above it come and go. Kept
+  // beside the actions and never sent.
+  const [rowIds, setRowIds] = useState<number[]>([]);
+  const nextRowId = useRef(0);
+  const [removal, setRemoval] = useState<Removal | null>(null);
 
   // An API before the contract that carries capture and compensate has no field for either, so the
   // controls are not offered and a save sends neither.
@@ -114,7 +121,9 @@ export default function NewWorkflowPage() {
   const addAction = (type: string) => {
     const meta = actionTypes?.find((a) => a.type === type);
     const parameters = Object.fromEntries((meta?.requiredParameters ?? []).map((p) => [p, '']));
+    const rowId = nextRowId.current++;
     setActions((prev) => [...prev, { type, parameters }]);
+    setRowIds((prev) => [...prev, rowId]);
   };
 
   // Subject and Body stay in state while a template is chosen, so choosing none brings back what was
@@ -145,14 +154,33 @@ export default function NewWorkflowPage() {
   const patchAction = (index: number, patch: Partial<WorkflowAction>) =>
     setActions((prev) => prev.map((a, i) => (i === index ? { ...a, ...patch } : a)));
 
-  const removeAction = (index: number) => setActions((prev) => prev.filter((_, j) => j !== index));
+  const removeAction = (index: number) => {
+    setActions((prev) => prev.filter((_, j) => j !== index));
+    setRowIds((prev) => prev.filter((_, j) => j !== index));
+  };
+
+  // Only what the API reads outputs in, and the page sends, counts as a reader.
+  const scans: ScansParameter = (type, parameter, parameters, undo) => {
+    const meta = actionTypes?.find((m) => m.type === type);
+    if (!readsOutputs(type, parameter, meta)) return false;
+    const holder = { type, parameters };
+    return undo || !templateCovers(holder, meta, parameter);
+  };
 
   // Text that reads the removed action, or one after it, keeps its number and so reads another
   // action or none. It is not rewritten: the author is told which and decides.
   const requestRemoval = (index: number) => {
-    const readers = readersAfterRemoving(actions, index);
+    const readers = readersAfterRemoving(actions, index, scans);
     if (readers.length === 0) removeAction(index);
-    else setRemoval({ index, readers });
+    else setRemoval({ kind: 'action', index, readers });
+  };
+
+  // The same for a kept name that a parameter reads: without it, that text reads nothing.
+  const requestNameRemoval = (index: number, name: string) => {
+    const readers = readersOfOutput(actions, index, name, scans);
+    if (readers.length === 0) {
+      patchAction(index, { capture: (actions[index].capture ?? []).filter((n) => n !== name) });
+    } else setRemoval({ kind: 'name', index, name, readers });
   };
 
   const validate = () => {
@@ -329,7 +357,7 @@ export default function NewWorkflowPage() {
                 {actions.map((action, i) => {
                   const meta = actionTypes?.find((a) => a.type === action.type);
                   return (
-                    <div key={i} className="space-y-3 rounded-lg border p-4">
+                    <div key={rowIds[i]} className="space-y-3 rounded-lg border p-4">
                       <div className="flex items-center justify-between">
                         <span className="flex items-center gap-2 text-sm font-medium">
                           <ActionIcon type={action.type} className="text-primary size-4" />
@@ -359,6 +387,7 @@ export default function NewWorkflowPage() {
                       )}
                       <ActionParameterFields
                         idPrefix={`action-${i}`}
+                        place={`action ${i + 1}`}
                         actionType={action.type}
                         meta={meta}
                         parameters={action.parameters}
@@ -397,9 +426,11 @@ export default function NewWorkflowPage() {
                             position={i}
                             capture={action.capture ?? []}
                             onChange={(capture) => patchAction(i, { capture })}
+                            onRemove={(kept) => requestNameRemoval(i, kept)}
                           />
                           <UndoForm
                             id={`action-${i}`}
+                            position={i}
                             catalog={actionTypes ?? []}
                             credentialParts={credentialParts}
                             outputs={offeredOutputs(actions, i, true)}
@@ -494,21 +525,40 @@ export default function NewWorkflowPage() {
       <ConfirmDialog
         open={removal !== null}
         onOpenChange={(open) => !open && setRemoval(null)}
-        title={removal ? `Remove action ${removal.index + 1}?` : 'Remove action?'}
-        description={
-          removal
-            ? `Later actions read from it or from the ones after it, and their text keeps its numbers, so it will read another action or none: ${describeReaders(removal.readers)}.`
-            : ''
-        }
-        confirmLabel="Remove anyway"
+        title={removalTitle(removal)}
+        description={removal ? removalText(removal, actions) : ''}
+        confirmLabel={removal?.kind === 'name' ? 'Stop keeping it' : 'Remove anyway'}
         destructive
         onConfirm={() => {
-          if (removal) removeAction(removal.index);
+          if (removal?.kind === 'action') removeAction(removal.index);
+          if (removal?.kind === 'name') {
+            const kept = actions[removal.index].capture ?? [];
+            patchAction(removal.index, { capture: kept.filter((n) => n !== removal.name) });
+          }
           setRemoval(null);
         }}
       />
     </>
   );
+}
+
+/** What is waiting on the author's word: an action to remove, or a kept name to stop keeping. */
+type Removal =
+  | { kind: 'action'; index: number; readers: AffectedReader[] }
+  | { kind: 'name'; index: number; name: string; readers: AffectedReader[] };
+
+function removalTitle(removal: Removal | null): string {
+  if (!removal) return 'Remove action?';
+  return removal.kind === 'action'
+    ? `Remove action ${removal.index + 1}?`
+    : `Stop keeping ${removal.name} in action ${removal.index + 1}?`;
+}
+
+function removalText(removal: Removal, actions: WorkflowAction[]): string {
+  const readers = describeReaders(removal.readers, actions);
+  return removal.kind === 'action'
+    ? `Later actions read from it or from the ones after it, and their text keeps its numbers, so it will read another action or none: ${readers}.`
+    : `These read it, and their text is not changed, so they will read nothing: ${readers}.`;
 }
 
 function withoutTemplateCovered(action: WorkflowAction): Record<string, string> {

@@ -298,20 +298,20 @@ test('a two step chain keeps an output, reads it in the next step, saves one und
     await page.getByRole('button', { name: 'Add PostInvoice' }).click();
     await page.getByLabel(/^Customer/).fill('acme');
     await page.getByLabel(/Outputs this action keeps/).fill('invoiceId');
-    await page.getByRole('button', { name: 'Keep output' }).click();
-    await expect(page.getByRole('list', { name: 'Kept outputs' })).toContainText('invoiceId');
-    await page.getByRole('button', { name: 'Add an undo' }).click();
-    await page.getByRole('combobox', { name: 'Undo action kind' }).click();
+    await page.getByRole('button', { name: 'Keep output for action 1' }).click();
+    await expect(page.getByRole('list', { name: 'Kept outputs of action 1' })).toContainText('invoiceId');
+    await page.getByRole('button', { name: 'Add an undo for action 1' }).click();
+    await page.getByRole('combobox', { name: 'Undo action kind for action 1' }).click();
     await page.getByRole('option', { name: 'VoidInvoice' }).click();
-    await page.getByRole('combobox', { name: 'Insert an earlier output into InvoiceId' }).click();
-    await page.getByRole('option', { name: '{{actions.0.invoiceId}}' }).click();
+    await page.getByRole('combobox', { name: 'Insert an earlier output into InvoiceId in the undo of action 1' }).click();
+    await page.getByRole('option', { name: 'Action 1, PostInvoice: {{actions.0.invoiceId}}' }).click();
     await expect(page.getByLabel(/^InvoiceId/)).toHaveValue('{{actions.0.invoiceId}}');
 
     // Step 2 reads it. The first step has no picker, since nothing runs before it.
     await expect(page.getByRole('combobox', { name: /Insert an earlier output into (Customer|Message)/ })).toHaveCount(0);
     await page.getByRole('button', { name: 'Add Notify' }).click();
-    await page.getByRole('combobox', { name: 'Insert an earlier output into Message' }).click();
-    await page.getByRole('option', { name: '{{actions.0.invoiceId}}' }).click();
+    await page.getByRole('combobox', { name: 'Insert an earlier output into Message in action 2' }).click();
+    await page.getByRole('option', { name: 'Action 1, PostInvoice: {{actions.0.invoiceId}}' }).click();
     await expect(page.getByLabel(/^Message/)).toHaveValue('{{actions.0.invoiceId}}');
 
     await page.getByRole('button', { name: 'Create workflow' }).click();
@@ -353,10 +353,12 @@ test('a name the API would refuse is refused before the save, and the page does 
     await page.goto('/workflows/new');
     await page.getByRole('button', { name: 'Add PostInvoice' }).click();
     await page.getByLabel(/Outputs this action keeps/).fill('invoice id');
-    await page.getByRole('button', { name: 'Keep output' }).click();
+    await page.getByRole('button', { name: 'Keep output for action 1' }).click();
 
-    await expect(page.getByRole('alert')).toContainText('An output name is letters, digits and underscores, at most 64 characters');
-    await expect(page.getByRole('list', { name: 'Kept outputs' })).toHaveCount(0);
+    await expect(
+        page.getByRole('alert').filter({ hasText: 'An output name is letters, digits and underscores, at most 64 characters' })
+    ).toBeVisible();
+    await expect(page.getByRole('list', { name: 'Kept outputs of action 1' })).toHaveCount(0);
 });
 
 test('an API from before contract 8 gets no capture list and no undo', async ({ page }) => {
@@ -372,6 +374,6 @@ test('an API from before contract 8 gets no capture list and no undo', async ({ 
     await page.getByRole('button', { name: 'Add PostInvoice' }).click();
 
     await expect(page.getByLabel(/^Customer/)).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Keep output' })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Add an undo' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Keep output for action 1' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Add an undo for action 1' })).toHaveCount(0);
 });

@@ -19,12 +19,15 @@ export function CaptureList({
   position,
   capture,
   onChange,
+  onRemove,
 }: {
   id: string;
-  /** Where the action runs, from zero, for the example the hint gives. */
+  /** Where the action runs, from zero. The hint and each control's name say which action it is. */
   position: number;
   capture: readonly string[];
   onChange: (capture: string[]) => void;
+  /** Asked to stop keeping a name, so the caller can say first what reads it. */
+  onRemove: (name: string) => void;
 }) {
   const [name, setName] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
@@ -41,7 +44,7 @@ export function CaptureList({
   return (
     <div className="space-y-2">
       <Label htmlFor={`${id}-name`} className="text-xs">
-        Outputs this action keeps
+        Outputs this action keeps<span className="sr-only"> for action {position + 1}</span>
       </Label>
       <div className="flex items-center gap-2">
         <Input
@@ -60,7 +63,14 @@ export function CaptureList({
             add();
           }}
         />
-        <Button type="button" variant="outline" size="sm" onClick={add} disabled={name === ''}>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-label={`Keep output for action ${position + 1}`}
+          onClick={add}
+          disabled={name === ''}
+        >
           <IconPlus />
           Keep output
         </Button>
@@ -70,11 +80,15 @@ export function CaptureList({
         role={problem ? 'alert' : undefined}
         className={problem ? 'text-destructive text-xs' : 'text-muted-foreground text-xs'}
       >
-        {problem ??
-          `Letters, digits and underscores. Up to ${MAX_CAPTURED}. Later actions read one as {{actions.${position}.name}}.`}
+        {problem ?? (
+          <>
+            Letters, digits and underscores. Up to {MAX_CAPTURED}. Later actions read one as{' '}
+            <span className="font-mono tabular-nums">{`{{actions.${position}.name}}`}</span>.
+          </>
+        )}
       </p>
       {capture.length > 0 && (
-        <ul aria-label="Kept outputs" className="flex flex-wrap gap-2">
+        <ul aria-label={`Kept outputs of action ${position + 1}`} className="flex flex-wrap gap-2">
           {capture.map((kept) => (
             <li
               key={kept}
@@ -85,11 +99,10 @@ export function CaptureList({
                 type="button"
                 variant="ghost"
                 size="icon"
-                className="size-6"
-                aria-label={`Stop keeping ${kept}`}
-                onClick={() => onChange(capture.filter((n) => n !== kept))}
+                aria-label={`Stop keeping ${kept} in action ${position + 1}`}
+                onClick={() => onRemove(kept)}
               >
-                <IconTrash className="size-3" />
+                <IconTrash className="size-3.5" />
               </Button>
             </li>
           ))}

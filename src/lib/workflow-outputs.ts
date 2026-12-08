@@ -38,20 +38,35 @@ export function outputToken(ordinal: number, name: string): string {
     return `{{actions.${ordinal}.${name}}}`;
 }
 
+/** The parameters the API resolves itself whatever the catalog says, as it fixes them in code. */
+const RESOLVED_BY_THE_API: Record<string, readonly string[]> = {
+    Conditional: ['condition', 'thenactions', 'elseactions'],
+    Publish: ['payload'],
+    Email: ['template'],
+};
+
+/** What an API before `selfResolvedParameters` is known to leave to the action, kept as the fallback. */
+const FALLBACK_SELF_RESOLVED: Record<string, readonly string[]> = {
+    Query: ['query'],
+};
+
 /**
  * Whether the API reads `{{actions.N.name}}` in this parameter. It leaves a Conditional's condition
- * and branches, a Publish payload, an Email template and a Query's slug to the action, which sends
- * a reference there as written, so no picker is offered for them. A module's own action can name
- * more such parameters and the console cannot know them, so the API warns on save.
+ * and branches, a Publish payload and an Email template to the action, and so every parameter the
+ * catalog lists in `selfResolvedParameters` (compared without regard to case, as the API does).
+ * The action sends a reference there as written, so no picker is offered and no reader is counted.
+ * A catalog that lists none at all is an older API, and a Query's slug stands in for it.
  */
-export function readsOutputs(actionType: string, parameter: string): boolean {
-    const own: Record<string, readonly string[]> = {
-        Conditional: ['condition', 'thenactions', 'elseactions'],
-        Publish: ['payload'],
-        Email: ['template'],
-        Query: ['query'],
-    };
-    return !own[actionType]?.includes(parameter.toLowerCase());
+export function readsOutputs(
+    actionType: string,
+    parameter: string,
+    meta?: Pick<WorkflowActionMetadata, 'selfResolvedParameters'>
+): boolean {
+    const name = parameter.toLowerCase();
+    if (RESOLVED_BY_THE_API[actionType]?.includes(name)) return false;
+    const listed = meta?.selfResolvedParameters;
+    if (listed) return !listed.some((p) => p.toLowerCase() === name);
+    return !FALLBACK_SELF_RESOLVED[actionType]?.includes(name);
 }
 
 /** One output a parameter may read. */
@@ -59,6 +74,8 @@ export interface OfferedOutput {
     ordinal: number;
     name: string;
     token: string;
+    /** The token with the action it reads, in the page's words: "Action 1, PostInvoice: {{...}}". */
+    label: string;
 }
 
 /**
@@ -66,14 +83,22 @@ export interface OfferedOutput {
  * reads the action it undoes, which has run by then, so it passes `includeSelf`.
  */
 export function offeredOutputs(
-    actions: readonly Pick<WorkflowAction, 'capture'>[],
+    actions: readonly (Pick<WorkflowAction, 'capture'> & { type?: string })[],
     index: number,
     includeSelf = false
 ): OfferedOutput[] {
     const last = includeSelf ? index : index - 1;
     return actions.slice(0, last + 1).flatMap((action, ordinal) =>
-        (action.capture ?? []).map((name) => ({ ordinal, name, token: outputToken(ordinal, name) }))
+        (action.capture ?? []).map((name) => {
+            const token = outputToken(ordinal, name);
+            return { ordinal, name, token, label: `${actionName(ordinal, action.type)}: ${token}` };
+        })
     );
+}
+
+/** The action as its heading says it: counted from one, with its kind. */
+export function actionName(ordinal: number, type?: string): string {
+    return type ? `Action ${ordinal + 1}, ${type}` : `Action ${ordinal + 1}`;
 }
 
 /** `token` put into `value` over the selection, or on the end when the input gives no caret. */
@@ -101,7 +126,39 @@ export interface AffectedReader {
     action: number;
     /** True when the text is in the action's undo. */
     undo: boolean;
+    /** Position of the action whose output is read, from zero. */
+    ordinal: number;
     token: string;
+}
+
+/** Whether a parameter is one the API reads outputs in, and the page sends. Undo says it is the undo's. */
+export type ScansParameter = (
+    type: string,
+    parameter: string,
+    parameters: Record<string, string>,
+    undo: boolean
+) => boolean;
+
+const SCANS_EVERYTHING: ScansParameter = () => true;
+
+/** Every reference the actions hold, with where it sits. Only parameters `scans` accepts are read. */
+function referencesHeld(actions: readonly WorkflowAction[], scans: ScansParameter): AffectedReader[] {
+    const held: AffectedReader[] = [];
+    actions.forEach((action, position) => {
+        const sets: [string, Record<string, string> | undefined, boolean][] = [
+            [action.type, action.parameters, false],
+            [action.compensate?.type ?? '', action.compensate?.parameters, true],
+        ];
+        for (const [type, parameters, undo] of sets) {
+            for (const [key, value] of Object.entries(parameters ?? {})) {
+                if (!scans(type, key, parameters!, undo)) continue;
+                for (const { ordinal, name } of referencesIn(value)) {
+                    held.push({ action: position, undo, ordinal, token: outputToken(ordinal, name) });
+                }
+            }
+        }
+    });
+    return held;
 }
 
 /**
@@ -109,29 +166,17 @@ export interface AffectedReader {
  *
  * `moved` says where the action now at old position `i` ends up, or null when it is removed. A
  * reader is affected when it reads an action whose position changes, because the text keeps its
- * number. Only actions after the first one that changes are read, since nothing before it moves.
- * The text itself is never rewritten.
+ * number. The text itself is never rewritten. Parameters the API sends as written, and ones the
+ * page does not send, are not read (`scans`).
  */
 export function affectedReaders(
     actions: readonly WorkflowAction[],
-    moved: (position: number) => number | null
+    moved: (position: number) => number | null,
+    scans: ScansParameter = SCANS_EVERYTHING
 ): AffectedReader[] {
-    const found: AffectedReader[] = [];
-    actions.forEach((action, position) => {
-        if (moved(position) === null) return;
-        const sets: [Record<string, string> | undefined, boolean][] = [
-            [action.parameters, false],
-            [action.compensate?.parameters, true],
-        ];
-        for (const [parameters, undo] of sets) {
-            for (const value of Object.values(parameters ?? {})) {
-                for (const { ordinal, name } of referencesIn(value)) {
-                    if (moved(ordinal) !== ordinal) found.push({ action: position, undo, token: outputToken(ordinal, name) });
-                }
-            }
-        }
-    });
-    return found;
+    return referencesHeld(actions, scans).filter(
+        (r) => moved(r.action) !== null && moved(r.ordinal) !== r.ordinal
+    );
 }
 
 /** What removing the action at `index` does to every position after it. */
@@ -140,14 +185,36 @@ export function afterRemoving(index: number): (position: number) => number | nul
 }
 
 /** The readers of the actions after `index` that removing it would leave wrong. */
-export function readersAfterRemoving(actions: readonly WorkflowAction[], index: number): AffectedReader[] {
-    return affectedReaders(actions, afterRemoving(index)).filter((reader) => reader.action > index);
+export function readersAfterRemoving(
+    actions: readonly WorkflowAction[],
+    index: number,
+    scans: ScansParameter = SCANS_EVERYTHING
+): AffectedReader[] {
+    return affectedReaders(actions, afterRemoving(index), scans).filter((reader) => reader.action > index);
 }
 
-/** One line for a dialog: which action reads what. */
-export function describeReaders(readers: readonly AffectedReader[]): string {
+/** The readers of one output, which stopping keeping it would leave reading nothing. */
+export function readersOfOutput(
+    actions: readonly WorkflowAction[],
+    ordinal: number,
+    name: string,
+    scans: ScansParameter = SCANS_EVERYTHING
+): AffectedReader[] {
+    const token = outputToken(ordinal, name);
+    return referencesHeld(actions, scans).filter((r) => r.ordinal === ordinal && r.token === token);
+}
+
+/** One line for a dialog: which action reads what, and which action's output that is. */
+export function describeReaders(
+    readers: readonly AffectedReader[],
+    actions: readonly Pick<WorkflowAction, 'type'>[]
+): string {
     return readers
-        .map((r) => `action ${r.action + 1}${r.undo ? ' (undo)' : ''} reads ${r.token}`)
+        .map(
+            (r) =>
+                `action ${r.action + 1}${r.undo ? ' (undo)' : ''} reads ${r.token} ` +
+                `(${actionName(r.ordinal, actions[r.ordinal]?.type)})`
+        )
         .join('; ');
 }
 

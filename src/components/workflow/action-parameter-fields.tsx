@@ -15,32 +15,39 @@ const SECRET_PARAMETER = 'Secret';
 /**
  * The inputs for one action's parameters, shared by an action and by its undo.
  *
- * A credential is masked and never filled in. When the API says one is stored (`secretStored`),
- * the Secret input stays empty and says so, and leaving it empty keeps the stored one: a blank
- * optional parameter is not sent, which is how the API is told to keep it.
+ * A credential is masked and never filled in. When the API says one is stored (`storedSecret`),
+ * the Secret input stays empty and says so. A blank optional parameter is not sent, which is how
+ * the API is told to keep it, and it keeps it only while the undo is otherwise unchanged.
  *
  * A credential takes no output picker: a value an earlier action kept is not one to sign or
  * authorise with.
  */
 export function ActionParameterFields({
   idPrefix,
+  place,
   actionType,
   meta,
   parameters,
   credentialParts,
   outputs,
-  secretStored = false,
+  storedSecret,
   hidden,
   onParam,
 }: {
   idPrefix: string;
+  /** Which action these inputs are in, such as "action 2" or "the undo of action 2". */
+  place: string;
   actionType: string;
   meta: WorkflowActionMetadata | undefined;
   parameters: Record<string, string>;
   credentialParts: readonly string[];
   /** What these inputs may read from earlier actions. Empty offers no picker. */
   outputs: OfferedOutput[];
-  secretStored?: boolean;
+  /**
+   * Set when the API holds a Secret for this undo. `kept` while nothing else about it has changed,
+   * `retype` once something has, since the API keeps a stored secret only for an unchanged undo.
+   */
+  storedSecret?: 'kept' | 'retype';
   /** Parameters something else stands in for, such as an Email's template picker. */
   hidden?: (parameter: string) => boolean;
   onParam: (key: string, value: string) => void;
@@ -60,7 +67,7 @@ export function ActionParameterFields({
                 onChange={(value) => onParam(field.name, value)}
               />
             );
-          const stored = secretStored && field.name === SECRET_PARAMETER;
+          const stored = field.name === SECRET_PARAMETER ? storedSecret : undefined;
           return (
             <div key={field.name} className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
@@ -69,12 +76,13 @@ export function ActionParameterFields({
                   {!field.required && (
                     <span className="text-muted-foreground font-normal">(optional)</span>
                   )}
-                  {stored && <StatusBadge tone="success" className="ml-2">Set</StatusBadge>}
+                  {stored === 'kept' && <StatusBadge tone="success" className="ml-2">Set</StatusBadge>}
                 </Label>
-                {!field.secret && readsOutputs(actionType, field.name) && (
+                {!field.secret && readsOutputs(actionType, field.name, meta) && (
                   <OutputPicker
                     inputId={id}
                     label={field.name}
+                    place={place}
                     outputs={outputs}
                     value={parameters[field.name] ?? ''}
                     onChange={(value) => onParam(field.name, value)}
@@ -93,9 +101,11 @@ export function ActionParameterFields({
               />
               {field.secret && (
                 <p id={`${id}-hint`} className="text-muted-foreground text-xs">
-                  {stored
-                    ? 'Stored encrypted and not shown. Leave this blank to keep it, or type a new one to replace it.'
-                    : 'Stored encrypted and never shown again, so keep a copy for the receiving end.'}
+                  {stored === 'kept'
+                    ? 'Stored encrypted and not shown. Leave this blank to keep it while nothing else in this undo changes, or type a new one to replace it.'
+                    : stored === 'retype'
+                      ? 'This undo changed, so the stored secret is not kept. Type the secret again.'
+                      : 'Stored encrypted and never shown again, so keep a copy for the receiving end.'}
                 </p>
               )}
             </div>

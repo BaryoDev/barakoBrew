@@ -21,6 +21,7 @@ import {
 export function OutputPicker({
   inputId,
   label,
+  place,
   outputs,
   value,
   onChange,
@@ -29,6 +30,8 @@ export function OutputPicker({
   inputId: string;
   /** Names the input in the picker's accessible name, such as the parameter. */
   label: string;
+  /** Which action the input is in, such as "action 2", so pickers on different actions differ by name. */
+  place: string;
   outputs: OfferedOutput[];
   value: string;
   onChange: (value: string) => void;
@@ -48,13 +51,14 @@ export function OutputPicker({
 
   return (
     <Select value="" onValueChange={pick}>
-      <SelectTrigger size="sm" className="w-44" aria-label={`Insert an earlier output into ${label}`}>
+      <SelectTrigger size="sm" className="w-44" aria-label={`Insert an earlier output into ${label} in ${place}`}>
         <SelectValue placeholder="Insert an output" />
       </SelectTrigger>
       <SelectContent>
         {outputs.map((output) => (
-          <SelectItem key={output.token} value={output.token} className="font-mono text-xs">
-            {output.token}
+          <SelectItem key={output.token} value={output.token} className="text-xs">
+            {output.label.slice(0, output.label.length - output.token.length)}
+            <span className="font-mono">{output.token}</span>
           </SelectItem>
         ))}
       </SelectContent>

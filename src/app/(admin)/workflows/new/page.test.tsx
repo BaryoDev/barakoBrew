@@ -71,7 +71,7 @@ function renderPage() {
 }
 
 /** Radix opens from the keyboard, which jsdom can drive, and selects on Enter. */
-async function choose(combobox: string, option: string) {
+async function choose(combobox: string | RegExp, option: string) {
     fireEvent.keyDown(screen.getByRole('combobox', { name: combobox }), { key: 'ArrowDown' });
     const item = await within(screen.getByRole('listbox')).findByRole('option', { name: option });
     fireEvent.keyDown(item, { key: 'Enter' });
@@ -541,7 +541,7 @@ describe('outputs and undo', () => {
         renderPage();
         fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Bill and tell' } });
         await waitFor(() => expect(api.get).toHaveBeenCalledWith('/api/content-types'));
-        await choose('When an entry of type…', 'Post');
+        await choose(/When an entry of type/, 'Post');
         await waitFor(() => expect(api.get).toHaveBeenCalledWith('/api/workflows/actions'));
         for (let i = 0; i < count; i++) await choose('Add an action', 'Webhook');
         await waitFor(() => expect(screen.getAllByLabelText(/^Url/)).toHaveLength(count));
@@ -553,9 +553,12 @@ describe('outputs and undo', () => {
         fireEvent.change(urls()[index], { target: { value } });
     }
 
+    /** The inputs and buttons of the output controls carry the action's number in their names. */
+    const keepInput = (n: number) => screen.getByLabelText(`Outputs this action keeps for action ${n}`);
+
     function keepOutput(index: number, name: string) {
-        fireEvent.change(screen.getAllByLabelText(/Outputs this action keeps/)[index], { target: { value: name } });
-        fireEvent.click(screen.getAllByRole('button', { name: 'Keep output' })[index]);
+        fireEvent.change(keepInput(index + 1), { target: { value: name } });
+        fireEvent.click(screen.getByRole('button', { name: `Keep output for action ${index + 1}` }));
     }
 
     /** Opens a picker and returns the options it lists, then chooses `option`. */
@@ -568,8 +571,9 @@ describe('outputs and undo', () => {
         return listed;
     }
 
-    const outputPickers = () =>
-        screen.queryAllByRole('combobox', { name: 'Insert an earlier output into Url' });
+    /** The picker on the Url of action `n`, counted from one, or null when that action has none. */
+    const urlPicker = (n: number) =>
+        screen.queryByRole('combobox', { name: `Insert an earlier output into Url in action ${n}` });
 
     async function create() {
         fireEvent.click(screen.getByRole('button', { name: 'Create workflow' }));
@@ -583,23 +587,25 @@ describe('outputs and undo', () => {
             keepOutput(0, 'reference');
             keepOutput(1, 'total');
 
-            // Action 1 and action 2 have a picker. Action 0 has none.
-            const pickers = outputPickers();
-            expect(pickers).toHaveLength(2);
+            expect(urlPicker(1)).toBeNull();
 
-            const forSecond = await pickFrom(pickers[0], '{{actions.0.reference}}');
-            expect(forSecond).toEqual(['{{actions.0.reference}}']);
+            const forSecond = await pickFrom(urlPicker(2)!, 'Action 1, Webhook: {{actions.0.reference}}');
+            expect(forSecond).toEqual(['Action 1, Webhook: {{actions.0.reference}}']);
             expect(urls()[1]).toHaveValue('{{actions.0.reference}}');
 
-            const forThird = await pickFrom(outputPickers()[1], '{{actions.1.total}}');
-            expect(forThird).toEqual(['{{actions.0.reference}}', '{{actions.1.total}}']);
+            const forThird = await pickFrom(urlPicker(3)!, 'Action 2, Webhook: {{actions.1.total}}');
+            expect(forThird).toEqual([
+                'Action 1, Webhook: {{actions.0.reference}}',
+                'Action 2, Webhook: {{actions.1.total}}',
+            ]);
             expect(urls()[2]).toHaveValue('{{actions.1.total}}');
             expect(urls()[0]).toHaveValue('');
         });
 
         it('offers nothing while no earlier action keeps an output', async () => {
             await startChain(2);
-            expect(outputPickers()).toHaveLength(0);
+            expect(urlPicker(1)).toBeNull();
+            expect(urlPicker(2)).toBeNull();
         });
 
         it('offers no picker on a credential, only on the parameters that carry text', async () => {
@@ -607,18 +613,71 @@ describe('outputs and undo', () => {
             keepOutput(0, 'reference');
 
             expect(screen.getAllByLabelText(/^Secret/)).toHaveLength(2);
-            expect(outputPickers()).toHaveLength(1);
-            expect(screen.queryByRole('combobox', { name: 'Insert an earlier output into Secret' })).not.toBeInTheDocument();
+            expect(urlPicker(2)).not.toBeNull();
+            expect(screen.queryByRole('combobox', { name: 'Insert an earlier output into Secret in action 2' })).not.toBeInTheDocument();
+        });
+
+        it('offers no picker on a parameter the catalog says the action resolves itself', async () => {
+            const fallback = vi.mocked(api.get).getMockImplementation()!;
+            vi.mocked(api.get).mockImplementation((async (url: string, ...rest: unknown[]) =>
+                url === '/api/workflows/actions'
+                    ? { data: [{ ...ACTIONS[0], optionalParameters: ['RawBody'], selfResolvedParameters: ['rawbody'] }] }
+                    : (fallback as (u: string, ...r: unknown[]) => unknown)(url, ...rest)) as typeof api.get);
+            await startChain(2);
+            keepOutput(0, 'reference');
+
+            expect(screen.getAllByLabelText(/^RawBody/)).toHaveLength(2);
+            expect(urlPicker(2)).not.toBeNull();
+            expect(
+                screen.queryByRole('combobox', { name: 'Insert an earlier output into RawBody in action 2' })
+            ).not.toBeInTheDocument();
+        });
+
+        it('keeps the picker on the same parameter when the catalog does not list any', async () => {
+            const fallback = vi.mocked(api.get).getMockImplementation()!;
+            vi.mocked(api.get).mockImplementation((async (url: string, ...rest: unknown[]) =>
+                url === '/api/workflows/actions'
+                    ? { data: [{ ...ACTIONS[0], optionalParameters: ['RawBody'] }] }
+                    : (fallback as (u: string, ...r: unknown[]) => unknown)(url, ...rest)) as typeof api.get);
+            await startChain(2);
+            keepOutput(0, 'reference');
+
+            expect(
+                screen.getByRole('combobox', { name: 'Insert an earlier output into RawBody in action 2' })
+            ).toBeInTheDocument();
         });
 
         it('does not offer a name that was removed from the capture list', async () => {
             await startChain(2);
             keepOutput(0, 'reference');
-            expect(outputPickers()).toHaveLength(1);
+            expect(urlPicker(2)).not.toBeNull();
 
-            fireEvent.click(screen.getByRole('button', { name: 'Stop keeping reference' }));
+            fireEvent.click(screen.getByRole('button', { name: 'Stop keeping reference in action 1' }));
 
-            expect(outputPickers()).toHaveLength(0);
+            expect(urlPicker(2)).toBeNull();
+        });
+
+        it('keeps what was typed for an action with that action when the one above it is removed', async () => {
+            await startChain(2);
+            fireEvent.change(keepInput(2), { target: { value: 'pending' } });
+
+            fireEvent.click(screen.getAllByRole('button', { name: 'Remove Webhook action' })[0]);
+
+            await waitFor(() => expect(urls()).toHaveLength(1));
+            expect(keepInput(1)).toHaveValue('pending');
+        });
+
+        it('keeps a refusal with its own action when the one above it is removed', async () => {
+            await startChain(2);
+            fireEvent.change(keepInput(2), { target: { value: 'bad name' } });
+            fireEvent.click(screen.getByRole('button', { name: 'Keep output for action 2' }));
+            expect(screen.getByRole('alert')).toBeInTheDocument();
+
+            fireEvent.click(screen.getAllByRole('button', { name: 'Remove Webhook action' })[0]);
+
+            await waitFor(() => expect(urls()).toHaveLength(1));
+            expect(screen.getByRole('alert')).toHaveTextContent('An output name is letters');
+            expect(keepInput(1)).toHaveAttribute('aria-invalid', 'true');
         });
     });
 
@@ -629,11 +688,11 @@ describe('outputs and undo', () => {
             setUrl(1, 'https://notify.example/sent');
             keepOutput(0, 'reference');
 
-            fireEvent.click(screen.getAllByRole('button', { name: 'Add an undo' })[0]);
-            await pickFrom(screen.getByRole('combobox', { name: 'Undo action kind' }), 'VoidInvoice');
+            fireEvent.click(screen.getByRole('button', { name: 'Add an undo for action 1' }));
+            await pickFrom(screen.getByRole('combobox', { name: 'Undo action kind for action 1' }), 'VoidInvoice');
             await pickFrom(
-                screen.getByRole('combobox', { name: 'Insert an earlier output into InvoiceId' }),
-                '{{actions.0.reference}}'
+                screen.getByRole('combobox', { name: 'Insert an earlier output into InvoiceId in the undo of action 1' }),
+                'Action 1, Webhook: {{actions.0.reference}}'
             );
 
             const body = await create();
@@ -663,7 +722,7 @@ describe('outputs and undo', () => {
             await startChain(1);
             setUrl(0, 'https://site.example/hook');
             keepOutput(0, 'total');
-            fireEvent.click(screen.getByRole('button', { name: 'Stop keeping total' }));
+            fireEvent.click(screen.getByRole('button', { name: 'Stop keeping total in action 1' }));
 
             const body = await create();
 
@@ -673,8 +732,8 @@ describe('outputs and undo', () => {
         it('sends compensate null for an undo that was added and removed', async () => {
             await startChain(1);
             setUrl(0, 'https://site.example/hook');
-            fireEvent.click(screen.getByRole('button', { name: 'Add an undo' }));
-            fireEvent.click(screen.getByRole('button', { name: 'Remove the undo' }));
+            fireEvent.click(screen.getByRole('button', { name: 'Add an undo for action 1' }));
+            fireEvent.click(screen.getByRole('button', { name: 'Remove the undo of action 1' }));
 
             const body = await create();
 
@@ -683,8 +742,8 @@ describe('outputs and undo', () => {
 
         it('offers no Conditional as an undo', async () => {
             await startChain(1);
-            fireEvent.click(screen.getByRole('button', { name: 'Add an undo' }));
-            fireEvent.keyDown(screen.getByRole('combobox', { name: 'Undo action kind' }), { key: 'ArrowDown' });
+            fireEvent.click(screen.getByRole('button', { name: 'Add an undo for action 1' }));
+            fireEvent.keyDown(screen.getByRole('combobox', { name: 'Undo action kind for action 1' }), { key: 'ArrowDown' });
 
             const options = within(await screen.findByRole('listbox')).getAllByRole('option');
             expect(options.map((o) => o.textContent)).toEqual(['Webhook', 'VoidInvoice']);
@@ -698,8 +757,8 @@ describe('outputs and undo', () => {
             await startChain(1);
             setUrl(0, 'https://site.example/hook');
 
-            expect(screen.queryByRole('button', { name: 'Keep output' })).not.toBeInTheDocument();
-            expect(screen.queryByRole('button', { name: 'Add an undo' })).not.toBeInTheDocument();
+            expect(screen.queryByRole('button', { name: 'Keep output for action 1' })).not.toBeInTheDocument();
+            expect(screen.queryByRole('button', { name: 'Add an undo for action 1' })).not.toBeInTheDocument();
 
             const body = await create();
             expect(body.actions).toEqual([{ type: 'Webhook', parameters: { Url: 'https://site.example/hook' } }]);
@@ -709,10 +768,10 @@ describe('outputs and undo', () => {
             await startChain(1);
             setUrl(0, 'https://site.example/hook');
             keepOutput(0, 'total');
-            fireEvent.click(screen.getByRole('button', { name: 'Add an undo' }));
+            fireEvent.click(screen.getByRole('button', { name: 'Add an undo for action 1' }));
 
             act(() => recordContractVersion('7'));
-            expect(screen.queryByRole('button', { name: 'Keep output' })).not.toBeInTheDocument();
+            expect(screen.queryByRole('button', { name: 'Keep output for action 1' })).not.toBeInTheDocument();
 
             const body = await create();
             expect(body.actions).toEqual([{ type: 'Webhook', parameters: { Url: 'https://site.example/hook' } }]);
@@ -730,7 +789,7 @@ describe('outputs and undo', () => {
             fireEvent.click(screen.getAllByRole('button', { name: 'Remove Webhook action' })[0]);
 
             const dialog = await screen.findByRole('alertdialog');
-            expect(within(dialog).getByText(/action 2 reads \{\{actions\.0\.total\}\}/)).toBeInTheDocument();
+            expect(within(dialog).getByText(/action 2 reads \{\{actions\.0\.total\}\} \(Action 1, Webhook\)/)).toBeInTheDocument();
             expect(urls()).toHaveLength(3);
 
             fireEvent.click(within(dialog).getByRole('button', { name: 'Remove anyway' }));
@@ -762,6 +821,24 @@ describe('outputs and undo', () => {
             expect(within(dialog).getByText(/action 3 reads \{\{actions\.1\.total\}\}/)).toBeInTheDocument();
         });
 
+        it('does not count text the API sends as written, or that the page does not send', async () => {
+            const conditional = { type: 'Conditional', description: '', requiredParameters: ['Condition'], exampleConfiguration: '{}' };
+            const fallback = vi.mocked(api.get).getMockImplementation()!;
+            vi.mocked(api.get).mockImplementation((async (url: string, ...rest: unknown[]) =>
+                url === '/api/workflows/actions'
+                    ? { data: [ACTIONS[0], conditional] }
+                    : (fallback as (u: string, ...r: unknown[]) => unknown)(url, ...rest)) as typeof api.get);
+            await startChain(1);
+            await choose('Add an action', 'Conditional');
+            keepOutput(0, 'total');
+            fireEvent.change(screen.getByLabelText(/^Condition/), { target: { value: '{{actions.0.total}} > 3' } });
+
+            fireEvent.click(screen.getAllByRole('button', { name: /^Remove .* action$/ })[0]);
+
+            expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+            expect(screen.queryByLabelText(/^Condition/)).toBeInTheDocument();
+        });
+
         it('removes at once when nothing reads it', async () => {
             await startChain(3);
             keepOutput(0, 'total');
@@ -771,6 +848,54 @@ describe('outputs and undo', () => {
 
             expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
             expect(urls()).toHaveLength(2);
+        });
+    });
+
+    describe('stopping keeping a name that is read', () => {
+        it('warns, names the reader and the action it reads, and keeps the text as it is', async () => {
+            await startChain(2);
+            keepOutput(0, 'total');
+            setUrl(1, '{{actions.0.total}}');
+
+            fireEvent.click(screen.getByRole('button', { name: 'Stop keeping total in action 1' }));
+
+            const dialog = await screen.findByRole('alertdialog');
+            expect(within(dialog).getByText(/action 2 reads \{\{actions\.0\.total\}\} \(Action 1, Webhook\)/)).toBeInTheDocument();
+            expect(screen.getByRole('list', { name: 'Kept outputs of action 1' })).toBeInTheDocument();
+
+            fireEvent.click(within(dialog).getByRole('button', { name: 'Stop keeping it' }));
+
+            await waitFor(() => expect(screen.queryByRole('list', { name: 'Kept outputs of action 1' })).not.toBeInTheDocument());
+            expect(urls()[1]).toHaveValue('{{actions.0.total}}');
+        });
+
+        it('keeps the name when the author backs out', async () => {
+            await startChain(2);
+            keepOutput(0, 'total');
+            setUrl(1, '{{actions.0.total}}');
+
+            fireEvent.click(screen.getByRole('button', { name: 'Stop keeping total in action 1' }));
+            const dialog = await screen.findByRole('alertdialog');
+            fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+            await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+            expect(within(screen.getByRole('list', { name: 'Kept outputs of action 1' })).getAllByRole('listitem')).toHaveLength(1);
+        });
+
+        it('warns for an undo that reads its own action', async () => {
+            await startChain(1);
+            keepOutput(0, 'reference');
+            fireEvent.click(screen.getByRole('button', { name: 'Add an undo for action 1' }));
+            await pickFrom(screen.getByRole('combobox', { name: 'Undo action kind for action 1' }), 'VoidInvoice');
+            await pickFrom(
+                screen.getByRole('combobox', { name: 'Insert an earlier output into InvoiceId in the undo of action 1' }),
+                'Action 1, Webhook: {{actions.0.reference}}'
+            );
+
+            fireEvent.click(screen.getByRole('button', { name: 'Stop keeping reference in action 1' }));
+
+            const dialog = await screen.findByRole('alertdialog');
+            expect(within(dialog).getByText(/action 1 \(undo\) reads \{\{actions\.0\.reference\}\}/)).toBeInTheDocument();
         });
     });
 });

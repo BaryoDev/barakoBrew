@@ -5,7 +5,15 @@ import { CaptureList } from './capture-list';
 
 const NAME_MESSAGE = 'An output name is letters, digits and underscores, at most 64 characters';
 
-function Harness({ initial = [], onChange }: { initial?: string[]; onChange?: (c: string[]) => void }) {
+function Harness({
+  initial = [],
+  onChange,
+  onRemove,
+}: {
+  initial?: string[];
+  onChange?: (c: string[]) => void;
+  onRemove?: (name: string) => void;
+}) {
   const [capture, setCapture] = useState<string[]>(initial);
   return (
     <CaptureList
@@ -15,6 +23,10 @@ function Harness({ initial = [], onChange }: { initial?: string[]; onChange?: (c
       onChange={(next) => {
         setCapture(next);
         onChange?.(next);
+      }}
+      onRemove={(name) => {
+        setCapture((c) => c.filter((n) => n !== name));
+        onRemove?.(name);
       }}
     />
   );
@@ -26,11 +38,11 @@ function type(name: string) {
 
 function keep(name: string) {
   type(name);
-  fireEvent.click(screen.getByRole('button', { name: 'Keep output' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Keep output for action 3' }));
 }
 
 function kept() {
-  const list = screen.queryByRole('list', { name: 'Kept outputs' });
+  const list = screen.queryByRole('list', { name: 'Kept outputs of action 3' });
   return list ? within(list).getAllByRole('listitem').map((li) => li.textContent) : [];
 }
 
@@ -38,7 +50,8 @@ describe('the capture list', () => {
   it('adds a name, clears the input, and says how a later action reads it', () => {
     const onChange = vi.fn();
     render(<Harness onChange={onChange} />);
-    expect(screen.getByText(/Later actions read one as \{\{actions\.2\.name\}\}/)).toBeInTheDocument();
+    // Mono, as a template variable is.
+    expect(screen.getByText('{{actions.2.name}}')).toHaveClass('font-mono');
 
     keep('reference');
 
@@ -49,9 +62,9 @@ describe('the capture list', () => {
 
   it('has nothing to add until a name is typed', () => {
     render(<Harness />);
-    expect(screen.getByRole('button', { name: 'Keep output' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Keep output for action 3' })).toBeDisabled();
     type('a');
-    expect(screen.getByRole('button', { name: 'Keep output' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Keep output for action 3' })).toBeEnabled();
   });
 
   it('refuses a name outside letters, digits and underscores, before it is added', () => {
@@ -110,13 +123,15 @@ describe('the capture list', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  it('adds on Enter, and removes a name', () => {
-    render(<Harness initial={['a', 'b']} />);
+  it('adds on Enter, and asks the caller to remove a name', () => {
+    const onRemove = vi.fn();
+    render(<Harness initial={['a', 'b']} onRemove={onRemove} />);
     type('c');
     fireEvent.keyDown(screen.getByLabelText(/Outputs this action keeps/), { key: 'Enter' });
     expect(kept()).toEqual(['a', 'b', 'c']);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Stop keeping b' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Stop keeping b in action 3' }));
+    expect(onRemove).toHaveBeenCalledWith('b');
     expect(kept()).toEqual(['a', 'c']);
   });
 });
