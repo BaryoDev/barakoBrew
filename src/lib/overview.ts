@@ -87,6 +87,14 @@ export function changeOver(sample: Sample, range: Range, now: number): Change | 
   const all = times(sample.rows);
   const current = all.filter((t) => t > now - range * DAY_MS && t <= now).length;
   const previous = all.filter((t) => t > now - 2 * range * DAY_MS && t <= now - range * DAY_MS).length;
+  return changeBetween(current, previous);
+}
+
+/**
+ * The wording for two counts over windows of the same length, the later one first. The windows are
+ * the caller's to get right: this only says how the second reads against the first.
+ */
+export function changeBetween(current: number, previous: number): Change {
   if (current === previous) return { text: 'No change', direction: 'flat' };
   if (previous === 0) return { text: `${current} new`, direction: 'up' };
   if (previous <= SMALL_WINDOW) {

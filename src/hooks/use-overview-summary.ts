@@ -26,8 +26,8 @@ const needsItem = z.looseObject({
 
 /**
  * GET /api/overview. The verdict, the headline, the health strip and the Needs you list are the
- * server's, so every client agrees. Counts are 24 hours only (current and prior); the Overview
- * stat cards do not read them because they scale with the 7 / 30 / 90 day range.
+ * server's, so every client agrees. This read takes no range, so its counts are the 24 hour ones and
+ * nothing here reads them. The stat cards read the counts for their range in `useOverviewCounts`.
  */
 export const overviewSchema = z.looseObject({
   verdict: severity,

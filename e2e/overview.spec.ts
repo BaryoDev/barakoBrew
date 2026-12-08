@@ -1,4 +1,5 @@
 import { test, expect, type Page, type Request } from '@playwright/test';
+import { SUPPORTED_CONTRACT } from '../src/lib/api-contract';
 import { authed, pageOf, stubContentTypes, stubShell } from './helpers';
 
 /**
@@ -69,15 +70,41 @@ interface Totals {
 
 const SAMPLE_SIZE = '100';
 
+/** The first contract of a core that takes `range` on GET /api/overview. */
+const RANGE_CONTRACT = 17;
+
+interface ServeOptions {
+    /** The contract the API reports. Left out, the newest the console speaks, which has the range. */
+    contract?: number;
+    /** False answers GET /api/overview with a 404, as a core without the route does. */
+    overview?: boolean;
+}
+
+/** What GET /api/overview answers for the counts of the two summary cards, with core's own field names. */
+function summary(failed: number, runs24h: number, prior: number | null = null) {
+    return {
+        verdict: 'ok',
+        headline: 'All systems normal',
+        health: { verdict: 'ok', items: [] },
+        needsYou: [],
+        counts: { failedRuns: { current: failed, prior } },
+        workflows: { runs24h, successRate: 1, verdict: 'ok', summary: '' },
+    };
+}
+
 /**
  * Answers every route the Overview and its two destinations read. Anything not named here is a 404,
  * which is how an API without that route answers, so a screen that needs more says so by failing.
  */
-async function serve(page: Page, totals: Totals) {
+async function serve(page: Page, totals: Totals, { contract = SUPPORTED_CONTRACT.max, overview = true }: ServeOptions = {}) {
     await page.route('**/api/**', (route) => route.fulfill({ status: 404, json: {} }));
-    await authed(page);
+    await authed(page, contract);
     await stubShell(page);
     await stubContentTypes(page, [BLOG]);
+    if (overview) {
+        // Workflow runs and Failures read the summary, so it carries the numbers the lists report.
+        await page.route('**/api/overview**', (route) => route.fulfill({ json: summary(totals.failed + totals.partly, totals.runs) }));
+    }
 
     await page.route('**/api/contents/counts**', (route) =>
         route.fulfill({ json: { total: 2, draft: 1, published: 1, archived: 0, scheduled: 0 } })
@@ -213,7 +240,7 @@ test.describe('the verdict line and the blocks that read GET /api/overview', () 
     const TOTALS: Totals = { published: 7, drafts: 4, runs: 20, failed: 0, partly: 0 };
 
     test('against a core without the route, the line says the status is unknown and the page stays quiet', async ({ page }) => {
-        await serve(page, TOTALS);
+        await serve(page, TOTALS, { overview: false });
         const asked = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/overview');
         await page.goto('/');
 
@@ -224,6 +251,11 @@ test.describe('the verdict line and the blocks that read GET /api/overview', () 
         await expect(page.getByRole('heading', { name: 'Needs you' })).toBeVisible();
         // A route a core does not have is not a failure to tell anyone about: no toast.
         await expect(page.locator('[data-sonner-toast]')).toHaveCount(0);
+        // The two cards that read it say they do not know. The two that read lists keep their numbers.
+        await expect(card(page, 'Workflow runs').getByText('Unknown', { exact: true })).toBeVisible();
+        await expect(card(page, 'Failures').getByText('Unknown', { exact: true })).toBeVisible();
+        await expect(card(page, 'Published').getByTestId('stat-value')).toHaveText('7');
+        await expect(card(page, 'Drafts').getByTestId('stat-value')).toHaveText('4');
     });
 
     test('when core answers, the line and the glance card show what it said', async ({ page }) => {
@@ -246,4 +278,64 @@ test.describe('the verdict line and the blocks that read GET /api/overview', () 
         await expect(page.getByRole('status').filter({ hasText: 'Status unknown' })).toHaveCount(0);
         await expect(page.getByRole('heading', { name: 'Today at a glance' })).toBeVisible();
     });
+});
+
+test.describe('the Workflow runs and Failures cards read the summary for the range', () => {
+    const TOTALS: Totals = { published: 7, drafts: 4, runs: 20, failed: 0, partly: 0 };
+
+    test('a new range asks the summary again and the two cards show its numbers', async ({ page }) => {
+        await serve(page, TOTALS);
+        const byRange: Record<string, [number, number]> = { '7d': [2, 21], '30d': [5, 22], '90d': [9, 23] };
+        await page.route(/\/api\/overview\?/, (route) => {
+            const range = new URL(route.request().url()).searchParams.get('range') ?? '';
+            const [failed, runs] = byRange[range] ?? [0, 0];
+            return route.fulfill({ json: summary(failed, runs, 1) });
+        });
+        await page.goto('/');
+
+        // The Overview opens on 30 days.
+        await expect(card(page, 'Failures').getByTestId('stat-value')).toHaveText('5');
+        await expect(card(page, 'Workflow runs').getByTestId('stat-value')).toHaveText('22');
+
+        const asked = page.waitForRequest((request) => request.url().includes('/api/overview?range=7d'));
+        await page.getByRole('group', { name: 'Range' }).getByRole('button', { name: '7 days' }).click();
+        await asked;
+        await expect(card(page, 'Failures').getByTestId('stat-value')).toHaveText('2');
+        await expect(card(page, 'Workflow runs').getByTestId('stat-value')).toHaveText('21');
+        // The list cards keep their totals.
+        await expect(card(page, 'Published').getByTestId('stat-value')).toHaveText('7');
+    });
+
+    test('each of the two says where its number comes from', async ({ page }) => {
+        await serve(page, TOTALS);
+        await page.goto('/');
+
+        await expect(card(page, 'Failures').getByTestId('stat-value')).toHaveText('0');
+        await expect(card(page, 'Workflow runs')).toHaveAttribute('title', /overview summary/);
+        await expect(card(page, 'Failures')).toHaveAttribute('title', /overview summary.*last 30 days/);
+        await expect(card(page, 'Published')).toHaveAttribute('title', /entries list/);
+    });
+
+    test('a core older than the range shows both as unknown, with no toast', async ({ page }) => {
+        await serve(page, TOTALS, { contract: RANGE_CONTRACT - 1 });
+        await page.goto('/');
+
+        await expect(card(page, 'Workflow runs').getByText('Unknown', { exact: true })).toBeVisible();
+        await expect(card(page, 'Failures').getByText('Unknown', { exact: true })).toBeVisible();
+        await expect(card(page, 'Published').getByTestId('stat-value')).toHaveText('7');
+        await expect(page.locator('[data-sonner-toast]')).toHaveCount(0);
+    });
+
+    for (const status of [403, 500]) {
+        test(`a ${status} from the summary shows both as unknown, with no toast`, async ({ page }) => {
+            await serve(page, TOTALS);
+            await page.route('**/api/overview**', (route) => route.fulfill({ status, json: {} }));
+            await page.goto('/');
+
+            await expect(card(page, 'Workflow runs').getByText('Unknown', { exact: true })).toBeVisible();
+            await expect(card(page, 'Failures').getByText('Unknown', { exact: true })).toBeVisible();
+            await expect(card(page, 'Drafts').getByTestId('stat-value')).toHaveText('4');
+            await expect(page.locator('[data-sonner-toast]')).toHaveCount(0);
+        });
+    }
 });
