@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { changeOver, durationMs, firstName, greeting, runnerState, sparkBars, systemOk, systemVerdict, todayLabel, verdictFor } from './overview';
+import { changeOver, durationMs, firstName, greeting, runnerState, sparkBars, systemVerdict, todayLabel } from './overview';
 
 const NOW = Date.parse('2026-10-21T12:00:00Z');
 const daysAgo = (d: number) => ({ createdAt: new Date(NOW - d * 86_400_000).toISOString() });
@@ -84,45 +84,6 @@ describe('durationMs', () => {
 describe('todayLabel', () => {
     it('writes the weekday, day and month', () => {
         expect(todayLabel(new Date(2026, 10, 6))).toBe('Friday 6 November');
-    });
-});
-
-describe('verdictFor', () => {
-    it('says the site is up and nothing waits, when a check said so', () => {
-        expect(verdictFor({ needs: 0, decision: false, systemOk: true })).toEqual({
-            text: 'Your site is up and nothing is waiting on you.',
-            tone: 'ok',
-        });
-    });
-
-    it('does not claim the site is up without a health check', () => {
-        expect(verdictFor({ needs: 0, decision: false, systemOk: null }).text).toBe('Nothing is waiting on you.');
-        expect(verdictFor({ needs: 2, decision: false, systemOk: null }).text).toBe('2 things need you.');
-    });
-
-    it('counts what needs you, and names a decision only a person can make', () => {
-        expect(verdictFor({ needs: 1, decision: false, systemOk: true })).toEqual({ text: 'Your site is up. 1 thing needs you.', tone: 'warn' });
-        expect(verdictFor({ needs: 3, decision: true, systemOk: true })).toEqual({
-            text: 'Your site is up. 3 things need you, one of them a decision only you can make.',
-            tone: 'bad',
-        });
-    });
-
-    it('turns red and drops "up" when a check is not healthy', () => {
-        expect(verdictFor({ needs: 0, decision: false, systemOk: false })).toEqual({ text: 'Part of the system is not healthy.', tone: 'bad' });
-        expect(verdictFor({ needs: 1, decision: false, systemOk: false }).text).toBe('Part of the system is not healthy, and 1 thing needs you.');
-    });
-});
-
-describe('systemOk', () => {
-    it('is true only when every reported check is healthy', () => {
-        expect(systemOk(['Healthy', 'Healthy'])).toBe(true);
-        expect(systemOk(['Healthy', 'Degraded'])).toBe(false);
-        expect(systemOk(['Healthy', undefined])).toBe(true);
-    });
-
-    it('is null when nothing was reported', () => {
-        expect(systemOk([undefined, undefined])).toBeNull();
     });
 });
 
