@@ -6,17 +6,19 @@ import { sessionScope } from '@/lib/api';
  *
  * A save can finish after a tenant switch, a sign-out or another person's session arriving. Its
  * answer belongs to the session that sent it, and the cache has already been emptied for that
- * session, so writing it under a key that does not name the tenant would show the old tenant's
- * record in the new one. The write is skipped, and the session that is current reads its own data.
+ * session. The saved query, its preview rows and the content type list are keyed without the tenant,
+ * so a late write would show one tenant's record in the next. The tenant mail sender and site mode
+ * are keyed by the tenant handle but not the person, so a late write would bring back what the
+ * previous person read. The write is skipped, and the current session reads its own data.
  *
  * Spread it into `useMutation`. It supplies `onMutate`, so a hook using it cannot also set that.
  */
 export function sessionBound<TData, TVariables>(onSuccess: (data: TData, variables: TVariables) => void) {
-  return {
-    onMutate: () => ({ startedAs: sessionScope() }),
-    onSuccess: (data: TData, variables: TVariables, started: { startedAs: string | null } | undefined) => {
-      if (started?.startedAs !== sessionScope()) return;
-      onSuccess(data, variables);
-    },
-  };
+    return {
+        onMutate: () => ({ startedAs: sessionScope() }),
+        onSuccess: (data: TData, variables: TVariables, started: { startedAs: string | null } | undefined) => {
+            if (started?.startedAs !== sessionScope()) return;
+            onSuccess(data, variables);
+        },
+    };
 }

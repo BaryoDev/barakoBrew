@@ -153,6 +153,10 @@ export function dropCachedTenantData(queryClient: QueryClient, leftTenant: strin
  * person's own list of tenants is theirs and not the next person's. It runs the same way a tenant
  * switch does (what has a screen on it is reset and read again once the screens have moved).
  *
+ * The module list's `unreadable` marker is not applied here. That marker exists so a failed read does
+ * not leave the previous answer in place, and on a person change there is no previous answer: the
+ * entry is reset or removed, so a failed read leaves it without data.
+ *
  * Run it after the new token is stored.
  */
 export function dropCachedPersonData(queryClient: QueryClient) {

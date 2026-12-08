@@ -86,6 +86,19 @@ describe('the upload tray when the session changes', () => {
         expect(uploadFile).toHaveBeenCalledTimes(2);
     });
 
+    it('gives each send an abort signal and aborts the ones in flight when the tenant changes', async () => {
+        mount();
+        queueThree();
+        const signals = vi.mocked(uploadFile).mock.calls.map((call) => call[2]?.signal);
+        expect(signals).toHaveLength(2);
+        expect(signals.every((signal) => signal instanceof AbortSignal)).toBe(true);
+        expect(signals.map((signal) => signal?.aborted)).toEqual([false, false]);
+
+        act(() => tokenStore.set(tokenFor('globex')));
+
+        expect(signals.map((signal) => signal?.aborted)).toEqual([true, true]);
+    });
+
     it('empties after a sign-out and never sends the file that was waiting', async () => {
         mount();
         queueThree();

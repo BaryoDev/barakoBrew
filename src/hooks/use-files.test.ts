@@ -43,6 +43,16 @@ describe('uploadFile', () => {
         expect(String(seen[0].headers.getContentType() ?? '')).not.toContain('application/json');
     });
 
+    it('hands the abort signal to the request, so stopping the queue stops the send', async () => {
+        const seen = captureRequests();
+        const controller = new AbortController();
+
+        await uploadFile(new File(['png bytes'], 'cover.png', { type: 'image/png' }), true, { signal: controller.signal });
+
+        expect(seen).toHaveLength(1);
+        expect(seen[0].signal).toBe(controller.signal);
+    });
+
     it('sends isPublic false when the switch is off, rather than leaving it out', async () => {
         const seen = captureRequests();
 

@@ -132,9 +132,23 @@ export function personOfToken(token: string | null): string | null {
  * when it started can ask whether its answer still belongs here.
  */
 export function sessionScope(): string | null {
-    const token = tokenStore.token;
+    return scopeOfToken(tokenStore.token);
+}
+
+/** The scope a token names, in the form `sessionScope` reads from the store. */
+function scopeOfToken(token: string | null): string | null {
     if (!token) return null;
     return JSON.stringify([tenantOfToken(token), personOfToken(token)]);
+}
+
+/**
+ * Whether a refreshed token carries on the session a request was sent with. A token from before
+ * tenants names no tenant, and its refresh may name one, so a missing tenant on the sent token is
+ * not a mismatch.
+ */
+function continuesSession(sent: string, refreshed: string): boolean {
+    const sentTenant = tenantOfToken(sent);
+    return personOfToken(sent) === personOfToken(refreshed) && (sentTenant === null || sentTenant === tenantOfToken(refreshed));
 }
 
 const personChangeListeners = new Set<() => void>();
@@ -203,6 +217,8 @@ async function refreshAccessToken(): Promise<string | null> {
     // X-Tenant, so without it a refreshed token would silently revert to the default tenant and
     // lose the club the user switched into.
     const tenant = tenantOfToken(tokenStore.token);
+    let storedToken: string | null = null;
+    let personChanged = false;
     try {
         // No body and withCredentials, so the httpOnly cookie carries the refresh token. This code
         // cannot read it, which is the entire point: an XSS arriving after sign-in has nothing to
@@ -224,12 +240,10 @@ async function refreshAccessToken(): Promise<string | null> {
         const previous = tokenStore.token;
         const refreshed = response.data.token as string;
         tokenStore.set(refreshed);
-        // The cookie is shared across tabs, so this can be somebody else's session. Everything cached
-        // was read as the person who left, so it goes, the same as at sign-out.
-        if (previous && personOfToken(previous) !== personOfToken(refreshed)) {
-            personChangeListeners.forEach((listener) => listener());
-        }
-        return refreshed;
+        // The cookie is shared across tabs, so this can be somebody else's session, and what is
+        // cached was read as the person who left.
+        personChanged = Boolean(previous) && personOfToken(previous) !== personOfToken(refreshed);
+        storedToken = refreshed;
     } catch (error) {
         if (axios.isAxiosError(error) && error.response) {
             recordContractVersion(error.response.headers?.[CONTRACT_HEADER]);
@@ -239,6 +253,18 @@ async function refreshAccessToken(): Promise<string | null> {
         tokenStore.clear();
         return null;
     }
+    // After the try, so a listener that throws is not read as a refused refresh and does not sign the
+    // tab out of a session that was just renewed.
+    if (personChanged) {
+        for (const listener of personChangeListeners) {
+            try {
+                listener();
+            } catch (error) {
+                console.error('A session change listener failed.', error);
+            }
+        }
+    }
+    return storedToken;
 }
 
 /**
@@ -336,10 +362,12 @@ api.interceptors.response.use(
             if (!token && tokenStore.token && tenantOfBearer(original) === tenantOfToken(tokenStore.token)) {
                 token = await refreshSession();
             }
-            // The request was sent as one person and the refresh came back as another. Sending it
-            // again under the new bearer would carry out one person's action as the other.
+            // The request was sent as one tenant and person and the refresh came back as another
+            // (a switch finished while it was in flight, or another tab signed someone else in).
+            // Sending it again under the new bearer would carry out an action meant for one session
+            // in the other.
             const sentAs = bearerOf(original);
-            if (token && sentAs && personOfToken(sentAs) !== personOfToken(token)) {
+            if (token && sentAs && !continuesSession(sentAs, token)) {
                 return Promise.reject(error);
             }
             if (token) {
