@@ -3,8 +3,9 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 /**
- * The type list across a tenant switch. A switch only invalidates, so without the tenant in the key
- * the first tenant's types stay on screen until the second tenant's answer lands.
+ * The type list across a tenant switch, with only the key's own tenant under test: the token changes
+ * and the queries are read again. A switch also empties the cache, which
+ * use-tenants.switch.test.tsx covers.
  */
 vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api');

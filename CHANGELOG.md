@@ -24,7 +24,8 @@ moved. Which API a console works against is stated per release instead.
 
 ### Fixed
 
-- Switching tenant drops everything the console had cached for the tenant you left, except your own list of tenants. Before, the Requests list and the connector picker kept showing the previous tenant's rows until the new answer arrived, and for as long as it took to fail. An answer still on its way for the old tenant is dropped when it lands.
+- Switching tenant empties everything the console had cached for the tenant you left, except your list of tenants, the module list and the reachability check, which belong to the person or the deployment. Before, the Requests list and the connector picker kept showing the previous tenant's rows until the new answer arrived, and for as long as it took to fail. What is on screen is read again once the new tenant has taken over, and an answer still on its way for the old tenant is dropped when it lands.
+- A session refresh that started before a tenant switch no longer writes the old tenant's token back when it finishes, and a refusal of it no longer signs the tab out of the tenant it moved to.
 
 ## [1.16.0] - 2026-12-05
 

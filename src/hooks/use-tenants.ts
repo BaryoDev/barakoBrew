@@ -1,10 +1,21 @@
 'use client';
 
-import { useSyncExternalStore } from 'react';
-import { useQuery, useMutation, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query';
+import { useEffect, useSyncExternalStore } from 'react';
+import {
+  useQuery,
+  useMutation,
+  useQueryClient,
+  notifyManager,
+  type Query,
+  type QueryClient,
+  type QueryKey,
+} from '@tanstack/react-query';
 import axios from 'axios';
 import { api, apiErrorMessage, tokenStore, subscribeToAuth, tenantOfToken, type Paginated } from '@/lib/api';
 import { tenantWriteBody, type Tenant, type TenantWrite } from '@/types/tenant';
+import { SECRET_MUTATION } from '@/lib/secrets';
+import { MODULES_KEY } from '@/hooks/use-modules';
+import { REACHABILITY_KEY } from '@/hooks/use-instance-reachability';
 
 export {
   TENANT_STATUSES,
@@ -59,24 +70,102 @@ export function useCreateTenant() {
 /** Where the signed-in person's own memberships are cached. */
 export const MY_TENANTS_KEY = ['me', 'tenants'] as const;
 
-const isMyTenants = (key: QueryKey) => key.length === MY_TENANTS_KEY.length && key.every((part, i) => part === MY_TENANTS_KEY[i]);
+/**
+ * What a tenant switch leaves in the cache. Everything else is emptied, so this is the one list to
+ * touch when a query is not tenant data: a new tenant key needs nothing, a new deployment-wide key
+ * has to be added here with its reason.
+ *
+ * `reread` entries are fetched again at once under the new token. Their keys carry no tenant, so
+ * that read cannot be filed under the old one.
+ */
+export const SURVIVES_SWITCH = [
+  {
+    key: MY_TENANTS_KEY,
+    reread: true,
+    reason: 'The caller\'s memberships across all tenants; the switcher draws nothing without them.',
+  },
+  {
+    key: MODULES_KEY,
+    reread: true,
+    reason:
+      'GET /api/modules reads the module catalogue built at start, the same in every tenant. Whether the caller may read it depends on their role in the tenant, so it is read again.',
+  },
+  {
+    key: REACHABILITY_KEY,
+    reread: false,
+    reason: 'GET /health, asked with no token and no tenant, and refreshed on its own interval.',
+  },
+] as const;
+
+const sameKey = (a: QueryKey, b: readonly unknown[]) => a.length === b.length && a.every((part, i) => part === b[i]);
+
+const survives = (key: QueryKey) => SURVIVES_SWITCH.some((entry) => sameKey(key, entry.key));
+
+/** What a switch emptied that still has a screen on it, until the screens have moved to the new tenant. */
+const awaitingRefetch = new WeakMap<QueryClient, Set<Query>>();
+let switchCount = 0;
+const switchListeners = new Set<() => void>();
 
 /**
- * Throws away everything cached for the tenant the caller just left, so none of it can be drawn
- * under the next one. Most keys do not carry the tenant, so this works from what is cached rather
- * than from a list of keys, and a key added later is covered with no change here.
+ * Empties everything cached for the tenant the caller just left, so none of it can be drawn under
+ * the next one. Most keys do not carry the tenant, so this works from what is cached rather than
+ * from a list of keys.
  *
- * Run it after the new token is stored and in the same turn: the reset cancels what is in flight
- * (an answer for the old tenant is dropped when it arrives, never cached) and refetches what is on
- * screen, and that refetch has to go out with the new tenant's header. A reset query has no data, so
- * a screen shows its loading or error state, not the old rows.
+ * It refetches nothing for the emptied queries. React has only been told the token changed: a hook
+ * that carries the tenant in its key is still attached to the old key until it renders again, and a
+ * refetch now would fill that old key with the new tenant's rows and a fresh timestamp. The refetch
+ * of what is on screen is `useRefetchAfterTenantSwitch`, once the screens have moved.
  *
- * The caller's memberships are the one thing kept: they belong to the person, the tenant switcher
- * draws nothing without them, and they are read again in the background.
+ * Run it after the new token is stored. Emptying cancels what is in flight, so an answer for the
+ * old tenant is dropped when it arrives and never cached. A query with a screen on it is reset, so
+ * the screen shows its loading state at once; one with none is removed.
  */
 export function dropCachedTenantData(queryClient: QueryClient) {
-  void queryClient.resetQueries({ predicate: (query) => !isMyTenants(query.queryKey) });
-  void queryClient.invalidateQueries({ queryKey: MY_TENANTS_KEY, exact: true });
+  const cache = queryClient.getQueryCache();
+  const emptied = awaitingRefetch.get(queryClient) ?? new Set<Query>();
+  notifyManager.batch(() => {
+    for (const query of cache.findAll()) {
+      if (survives(query.queryKey)) continue;
+      if (query.getObserversCount() > 0) {
+        query.reset();
+        emptied.add(query);
+      } else {
+        cache.remove(query);
+      }
+    }
+  });
+  awaitingRefetch.set(queryClient, emptied);
+  for (const entry of SURVIVES_SWITCH) {
+    if (entry.reread) void queryClient.invalidateQueries({ queryKey: entry.key, exact: true });
+  }
+  switchCount += 1;
+  switchListeners.forEach((listener) => listener());
+}
+
+function subscribeToSwitches(listener: () => void) {
+  switchListeners.add(listener);
+  return () => {
+    switchListeners.delete(listener);
+  };
+}
+
+/**
+ * Starts the reads a switch emptied, once React has committed the new tenant. Mount it once, in a
+ * component above the routes: a parent's effect runs after its children's, so by then each hook
+ * that carries the tenant in its key has moved to its new key and started that read itself, and
+ * what is left to start is the queries whose key never changed. A query already fetching is left alone.
+ */
+export function useRefetchAfterTenantSwitch(queryClient: QueryClient) {
+  const switches = useSyncExternalStore(subscribeToSwitches, () => switchCount, () => 0);
+  useEffect(() => {
+    const emptied = awaitingRefetch.get(queryClient);
+    if (!emptied) return;
+    awaitingRefetch.delete(queryClient);
+    void queryClient.refetchQueries(
+      { type: 'active', predicate: (query) => emptied.has(query) && query.state.fetchStatus === 'idle' },
+      { cancelRefetch: false },
+    );
+  }, [queryClient, switches]);
 }
 
 /** The tenants the signed-in user belongs to (their active memberships). Empty on a single-tenant
@@ -112,13 +201,13 @@ export function switchTenantBody(slug: string) {
 export function useSwitchTenant() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (slug: string) => {
+    // The response holds the new tokens. The token store has them, and nothing here needs to keep
+    // a second copy in the mutation cache.
+    ...SECRET_MUTATION,
+    mutationFn: async (slug: string): Promise<void> => {
       const { data } = await api.post<SwitchResponse>('/api/me/switch', switchTenantBody(slug));
       tokenStore.set(data.token);
-      // Right after the token and before anything else can run, so no request leaves for the new
-      // tenant with the old one's answers still cached.
       dropCachedTenantData(queryClient);
-      return data;
     },
   });
 }

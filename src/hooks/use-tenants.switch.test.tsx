@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { type QueryClient } from '@tanstack/react-query';
 
 /**
  * What stays on screen when the tenant changes or the person signs out.
@@ -8,7 +8,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
  * `useRequests` and `useConnectorOptions` are the two reads whose keys carry no tenant, so they are
  * the ones a switch used to leave showing the previous tenant's rows until the next answer landed.
  * Every case runs the real hooks against a stubbed `api`, with the answer chosen by whichever
- * tenant the token names at the moment the request is made.
+ * tenant the token names at the moment the request is made, inside the app's own provider and
+ * client defaults (a 60 second stale time and one retry). A test that overrides one says why.
  */
 const push = vi.fn();
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }));
@@ -20,8 +21,12 @@ vi.mock('@/lib/api', async () => {
 
 const { api, tokenStore, tenantOfToken, __resetSessionBootstrapForTests } = await import('@/lib/api');
 const { useRequests, useConnectorOptions } = await import('./use-requests');
-const { useMyTenants, useSwitchTenant } = await import('./use-tenants');
+const { useSchemas } = await import('./use-schemas');
+const { useModules } = await import('./use-modules');
+const { REACHABILITY_KEY } = await import('./use-instance-reachability');
+const { useMyTenants, useSwitchTenant, SURVIVES_SWITCH } = await import('./use-tenants');
 const { useAuth } = await import('./use-auth');
+const { default: QueryProvider, createAppQueryClient } = await import('@/components/query-provider');
 
 /** An unsigned token carrying only the claims the client reads. Nothing here verifies it. */
 function tokenFor(tenant: string, user = 'u1'): string {
@@ -72,6 +77,8 @@ function answerFor(url: string, tenant: string | null): unknown {
   const who = tenant === 'globex' ? 'Globex' : 'Acme';
   if (url === '/api/requests') return page([requestNamed(`${who} request`)]);
   if (url === '/api/connectors') return page([{ slug: 'c', name: `${who} connector`, baseUrl: 'https://x.example', enabled: true }]);
+  if (url === '/api/content-types') return page([{ name: 'a', displayName: `${who} type`, fields: [] }]);
+  if (url === '/api/modules') return page([{ name: 'Press', enabled: true }]);
   if (url === '/api/me/tenants') {
     return page([
       { slug: 'acme', name: 'North club', branding: {} },
@@ -102,6 +109,23 @@ function Requests() {
   );
 }
 
+function Types() {
+  const types = useSchemas();
+  return (
+    <ul aria-label="Types">
+      {(types.data ?? []).map((t) => (
+        <li key={t.name}>{t.displayName}</li>
+      ))}
+    </ul>
+  );
+}
+
+function Modules() {
+  const modules = useModules();
+  const report = modules.data;
+  return <p>{`Modules: ${report?.kind === 'modules' ? report.modules.map((m) => m.name).join(', ') : 'none'}`}</p>;
+}
+
 function Memberships() {
   const mine = useMyTenants();
   return <p>{`Memberships: ${(mine.data ?? []).map((t) => t.name).join(', ') || 'none'}`}</p>;
@@ -110,9 +134,14 @@ function Memberships() {
 function SwitchButton() {
   const switcher = useSwitchTenant();
   return (
-    <button type="button" onClick={() => switcher.mutate('globex')}>
-      Switch
-    </button>
+    <>
+      <button type="button" onClick={() => switcher.mutate('globex')}>
+        Switch
+      </button>
+      <button type="button" onClick={() => switcher.mutate('acme')}>
+        Switch back
+      </button>
+    </>
   );
 }
 
@@ -127,17 +156,15 @@ function SignOutButton() {
 
 function App({ client, showRequests = true }: { client: QueryClient; showRequests?: boolean }) {
   return (
-    <QueryClientProvider client={client}>
+    <QueryProvider client={client}>
       <SwitchButton />
       <SignOutButton />
       <Memberships />
+      <Modules />
       {showRequests && <Requests />}
-    </QueryClientProvider>
+      {showRequests && <Types />}
+    </QueryProvider>
   );
-}
-
-function newClient() {
-  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
 }
 
 async function clickAndSettle(name: string) {
@@ -157,9 +184,9 @@ beforeEach(() => {
     calls.push({ url, tenant });
     return { data: await answer(url, tenant, calls.filter((c) => c.url === url).length) };
   }) as typeof api.get);
-  vi.mocked(api.post).mockImplementation((async (url: string) => {
+  vi.mocked(api.post).mockImplementation((async (url: string, body?: { Tenant?: string }) => {
     if (url === '/api/me/switch') {
-      return { data: { token: tokenFor('globex'), expiry: '', refreshToken: '', refreshTokenExpiry: '' } };
+      return { data: { token: tokenFor(body?.Tenant ?? 'globex'), expiry: '', refreshToken: 'REFRESH-1', refreshTokenExpiry: '' } };
     }
     return { data: {} };
   }) as typeof api.post);
@@ -173,7 +200,7 @@ afterEach(() => {
 
 describe('switching tenant', () => {
   it('shows none of the first tenant rows while the new answer is pending', async () => {
-    const client = newClient();
+    const client = createAppQueryClient();
     render(<App client={client} />);
     await screen.findByText('Acme request');
     await screen.findByText('Acme connector');
@@ -195,7 +222,9 @@ describe('switching tenant', () => {
   });
 
   it('shows none of the first tenant rows when the new answer fails', async () => {
-    render(<App client={newClient()} />);
+    // Only the wait between the app's two attempts is overridden, so the failure shows without a
+    // one second pause. The retry itself stays on.
+    render(<App client={createAppQueryClient({ retryDelay: 0 })} />);
     await screen.findByText('Acme request');
     await screen.findByText('Acme connector');
 
@@ -214,7 +243,7 @@ describe('switching tenant', () => {
   it('drops an answer for the first tenant that arrives after the switch, and does not cache it', async () => {
     const lateAcme = deferred<unknown>();
     answer = (url, tenant, nth) => (url === '/api/requests' && tenant === 'acme' && nth === 1 ? lateAcme.promise : answerFor(url, tenant));
-    const client = newClient();
+    const client = createAppQueryClient();
     const view = render(<App client={client} />);
     await waitFor(() => expect(calls.some((c) => c.url === '/api/requests')).toBe(true));
 
@@ -234,8 +263,41 @@ describe('switching tenant', () => {
     expect(screen.queryByText('Stale acme request')).not.toBeInTheDocument();
   });
 
+  it('reads each key once after the switch, under the new tenant, and files nothing under the old key', async () => {
+    const client = createAppQueryClient();
+    render(<App client={client} />);
+    await screen.findByText('Acme type');
+    await screen.findByText('Acme request');
+    expect(client.getQueryData(['schemas', 'list', 'acme'])).toHaveLength(1);
+
+    const before = calls.length;
+    await clickAndSettle('Switch');
+    await screen.findByText('Globex type');
+    await screen.findByText('Globex request');
+
+    // One read for the key that names the tenant, one for the key that does not. A refetch of the
+    // old tenant's key made before React moved the screen to the new one would be a second read,
+    // and would leave the new tenant's rows under the old tenant's key.
+    const after = calls.slice(before);
+    const types = after.filter((c) => c.url === '/api/content-types');
+    const requests = after.filter((c) => c.url === '/api/requests');
+    expect(types).toEqual([{ url: '/api/content-types', tenant: 'globex' }]);
+    expect(requests).toEqual([{ url: '/api/requests', tenant: 'globex' }]);
+    expect(client.getQueryData(['schemas', 'list', 'acme'])).toBeUndefined();
+    expect(client.getQueryData(['schemas', 'list', 'globex'])).toHaveLength(1);
+    expect(screen.queryByText('Acme type')).not.toBeInTheDocument();
+
+    // Back inside the 60 second stale time: the first tenant's own rows, not the second's.
+    await clickAndSettle('Switch back');
+    await screen.findByText('Acme type');
+    await screen.findByText('Acme request');
+    expect(screen.queryByText('Globex type')).not.toBeInTheDocument();
+    expect(screen.queryByText('Globex request')).not.toBeInTheDocument();
+    expect(client.getQueryData(['schemas', 'list', 'globex'])).toBeUndefined();
+  });
+
   it('keeps the memberships on screen and reads them again under the new token', async () => {
-    render(<App client={newClient()} />);
+    render(<App client={createAppQueryClient()} />);
     await screen.findByText('Memberships: North club, South club');
 
     const reread = deferred<unknown>();
@@ -251,9 +313,50 @@ describe('switching tenant', () => {
   });
 });
 
+describe('what a switch leaves in the cache', () => {
+  it('keeps the module list on screen and reads it again under the new token', async () => {
+    render(<App client={createAppQueryClient()} />);
+    await screen.findByText('Modules: Press');
+
+    const reread = deferred<unknown>();
+    answer = (url, tenant, nth) => (url === '/api/modules' && nth === 2 ? reread.promise : answerFor(url, tenant));
+    await clickAndSettle('Switch');
+
+    await waitFor(() => expect(calls.filter((c) => c.url === '/api/modules')).toHaveLength(2));
+    expect(calls.filter((c) => c.url === '/api/modules')[1].tenant).toBe('globex');
+    expect(screen.getByText('Modules: Press')).toBeInTheDocument();
+
+    reread.resolve(page([{ name: 'Press', enabled: true }, { name: 'Brew', enabled: true }]));
+    await screen.findByText('Modules: Press, Brew');
+  });
+
+  it('keeps the reachability answer and drops a key nothing lists as deployment wide', async () => {
+    const client = createAppQueryClient();
+    render(<App client={client} />);
+    await screen.findByText('Acme request');
+    client.setQueryData(REACHABILITY_KEY, { reachable: true, ms: 12 });
+    client.setQueryData(['future', 'screen'], ['kept by mistake']);
+
+    await clickAndSettle('Switch');
+    await screen.findByText('Globex request');
+
+    expect(client.getQueryData(REACHABILITY_KEY)).toEqual({ reachable: true, ms: 12 });
+    expect(client.getQueryData(['future', 'screen'])).toBeUndefined();
+  });
+
+  it('is exactly this list, each entry with its reason', () => {
+    expect(SURVIVES_SWITCH.map((entry) => [...entry.key])).toEqual([
+      ['me', 'tenants'],
+      ['modules'],
+      ['instance', 'reachability'],
+    ]);
+    expect(SURVIVES_SWITCH.every((entry) => entry.reason.length > 20)).toBe(true);
+  });
+});
+
 describe('signing out', () => {
   it('leaves nothing cached for the next person who signs in on the same tab', async () => {
-    const client = newClient();
+    const client = createAppQueryClient();
     const view = render(<App client={client} />);
     await screen.findByText('Acme request');
     await screen.findByText('Acme connector');
@@ -280,7 +383,7 @@ describe('signing out', () => {
   it('drops an answer for the person who left that arrives after sign-out, and does not cache it', async () => {
     const late = deferred<unknown>();
     answer = (url, tenant, nth) => (url === '/api/requests' && nth === 1 ? late.promise : answerFor(url, tenant));
-    const client = newClient();
+    const client = createAppQueryClient();
     const view = render(<App client={client} />);
     await waitFor(() => expect(calls.some((c) => c.url === '/api/requests')).toBe(true));
 

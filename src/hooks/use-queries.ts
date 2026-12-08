@@ -159,11 +159,9 @@ export function useDeleteQuery() {
  *
  * It reads the *saved* copy, which is why the screen saves before it can show the effect of an edit.
  *
- * The tenant is part of the key. Switching tenant invalidates every query, and an invalidated query
- * keeps its rows on screen while the refetch runs, so without this the first tenant's rows sit in
- * the panel until the second tenant's arrive. Under a key the new tenant has never used there is
- * nothing to keep. It goes after the slug so the prefix the save and delete hooks invalidate on
- * still finds it.
+ * The tenant is part of the key. Switching tenant empties the cache, and the panel then reads under
+ * a key the new tenant owns, so a preview read under one tenant is never filed under another's key.
+ * It goes after the slug so the prefix the save and delete hooks invalidate on still finds it.
  */
 export function useQueryPreview(slug: string | null) {
     const tenant = useCurrentTenant();

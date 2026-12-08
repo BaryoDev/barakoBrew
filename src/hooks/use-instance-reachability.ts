@@ -4,6 +4,8 @@ import { useQuery } from '@tanstack/react-query';
 import axios from 'axios';
 import { getApiUrl } from '@/lib/api';
 
+export const REACHABILITY_KEY = ['instance', 'reachability'] as const;
+
 export interface Reachability {
     reachable: boolean;
     /** Round trip in milliseconds, null when nothing answered. */
@@ -30,7 +32,7 @@ export function isReachableStatus(status: number): boolean {
  */
 export function useInstanceReachability() {
     return useQuery({
-        queryKey: ['instance', 'reachability'],
+        queryKey: REACHABILITY_KEY,
         queryFn: async (): Promise<Reachability> => {
             const started = performance.now();
             try {

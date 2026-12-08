@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { type ReactNode } from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider, type UseMutationResult } from '@tanstack/react-query';
@@ -8,9 +8,10 @@ vi.mock('@/lib/api', async () => {
     return { ...actual, api: { get: vi.fn(), post: vi.fn(), delete: vi.fn() } };
 });
 
-const { api } = await import('@/lib/api');
+const { api, tokenStore } = await import('@/lib/api');
 const { useCreateApiKey, useRotateApiKey } = await import('./use-api-keys');
 const { useMfaSetup, useMfaEnable } = await import('./use-mfa');
+const { useSwitchTenant } = await import('./use-tenants');
 const { useCreateShareLink, useCreatePreviewToken } = await import('./use-share-links');
 const { siteShareScope } = await import('@/lib/site-mode');
 
@@ -141,5 +142,39 @@ describe.each(CASES)('$name', ({ secret, response, use, variables }) => {
 
         expect(qc.getQueryCache().getAll().length + qc.getMutationCache().getAll().length).toBeGreaterThan(0);
         expect(cacheHolds(qc, secret).queries).toBe(false);
+    });
+});
+
+/**
+ * The tenant switch is the one secret-returning call whose answer no screen shows: its tokens go to
+ * the token store and nowhere else, so the hook returns nothing and there is nothing to reset.
+ */
+describe('the tenant switch', () => {
+    afterEach(() => tokenStore.clear());
+
+    it('holds neither token of its response in any cache, mounted or not', async () => {
+        vi.mocked(api.post).mockResolvedValue({
+            data: { token: 'ACCESS-SWITCH', refreshToken: 'REFRESH-SWITCH', expiry: '', refreshTokenExpiry: '' },
+        });
+        const qc = client();
+        const { result, unmount } = renderHook(() => useSwitchTenant(), {
+            wrapper: ({ children }: { children: ReactNode }) => (
+                <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+            ),
+        });
+
+        await act(async () => {
+            await result.current.mutateAsync('globex');
+        });
+
+        expect(tokenStore.token).toBe('ACCESS-SWITCH');
+        expect(result.current.data).toBeUndefined();
+        expect(qc.getMutationCache().getAll()).toHaveLength(1);
+        for (const secret of ['ACCESS-SWITCH', 'REFRESH-SWITCH']) {
+            expect(cacheHolds(qc, secret)).toEqual({ mutations: false, queries: false });
+        }
+
+        unmount();
+        await waitFor(() => expect(qc.getMutationCache().getAll()).toHaveLength(0));
     });
 });

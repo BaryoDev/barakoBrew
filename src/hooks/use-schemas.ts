@@ -18,9 +18,10 @@ import type {
 // enabled is for chrome that only needs the list when the caller may read it. The default is every
 // existing caller's behaviour.
 export function useSchemas(enabled = true) {
-    // The tenant is in the key, so another tenant's types never sit on screen while the new
-    // tenant's load. A tenant switch only invalidates, which keeps showing the old data until the
-    // new answer lands. After the 'schemas' prefix the mutations invalidate on.
+    // The tenant is in the key, so a list read under one tenant is never filed under another. A
+    // switch also empties the cache (dropCachedTenantData), and this hook's own key is what lets the
+    // refetch go to the new key rather than the old one. After the 'schemas' prefix the mutations
+    // invalidate on.
     const tenant = useCurrentTenant();
     return useQuery({
         queryKey: ['schemas', 'list', tenant],
