@@ -74,7 +74,9 @@ function sum(of: Record<string, number>, only?: readonly string[]) {
 /**
  * Why a window is not whole: the kind of run core keeps for a shorter time than the window, and how
  * many days that is as of the window's end, rounded down. Words that do not name days when the
- * time cannot be read.
+ * time cannot be read. The retention time is core's clock and the end is core's for a `range` read
+ * and the browser's for the 90 day one, with nothing else in the answer to say core's now, so a
+ * browser clock off by days moves the number of days by the same.
  */
 function keptWords(kind: string, retainedFrom: string | null | undefined, end: number): string {
   const days = Math.floor((end - Date.parse(retainedFrom ?? '')) / DAY_MS);

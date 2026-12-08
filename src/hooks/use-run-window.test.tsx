@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
@@ -51,9 +51,17 @@ const known = (c: RunCount) => {
   return c;
 };
 
+// A 90 day read names its window from the browser's clock and core echoes it, while the retention
+// times in these tests are built from NOW. One clock for both, or the days are counted between two.
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(NOW);
   tenant = 'cafe';
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('useRunWindow', () => {
@@ -71,14 +79,12 @@ describe('useRunWindow', () => {
 
   it('asks for 90 days with a from and a to exactly 90 days apart, since core takes no 90d range', async () => {
     serve({ current: {} }, 90);
-    const before = Date.now();
     await read(90);
     const { params } = vi.mocked(api.get).mock.calls[0][1] as { params: Record<string, unknown> };
     expect(params.range).toBeUndefined();
     expect(Date.parse(params.to as string) - Date.parse(params.from as string)).toBe(90 * 86_400_000);
     // The window ends when the read was made, by the browser's clock.
-    expect(Date.parse(params.to as string)).toBeGreaterThanOrEqual(before);
-    expect(Date.parse(params.to as string)).toBeLessThan(before + 60_000);
+    expect(Date.parse(params.to as string)).toBe(NOW);
   });
 
   it('counts every status for the runs and Failed plus Partly failed for the failures', async () => {
