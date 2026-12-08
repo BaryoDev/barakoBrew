@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 
@@ -42,6 +42,38 @@ describe('useOverviewSummary', () => {
     const { result } = renderHook(() => useOverviewSummary(), { wrapper });
     await waitFor(() => expect(result.current.unavailable).toBe(true));
     expect(result.current.summary).toBeUndefined();
+  });
+});
+
+describe('when core does not give a usable summary', () => {
+  it('is an error with no summary when the body is not a summary', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.mocked(api.get).mockResolvedValue({ data: { verdict: 'ok' } });
+    const { result } = renderHook(() => useOverviewSummary(), { wrapper });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(result.current.summary).toBeUndefined();
+    expect(result.current.unavailable).toBe(false);
+  });
+
+  it('is an error with no summary when the request fails', async () => {
+    vi.mocked(api.get).mockRejectedValue(new Error('Network Error'));
+    const { result } = renderHook(() => useOverviewSummary(), { wrapper });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(result.current.summary).toBeUndefined();
+    expect(result.current.unavailable).toBe(false);
+  });
+
+  it('keeps the summary it read when a later refresh fails', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const keep = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+    vi.mocked(api.get)
+      .mockResolvedValueOnce({ data: { verdict: 'warn', headline: '1 warning', needsYou: [] } })
+      .mockRejectedValueOnce(new Error('Network Error'));
+    const { result } = renderHook(() => useOverviewSummary(), { wrapper: keep });
+    await waitFor(() => expect(result.current.summary).toBeDefined());
+    await act(() => client.invalidateQueries({ queryKey: ['overview-summary'] }));
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(result.current.summary?.headline).toBe('1 warning');
   });
 });
 

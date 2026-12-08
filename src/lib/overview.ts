@@ -104,46 +104,16 @@ export function changeOver(sample: Sample, range: Range, now: number): Change | 
 
 export type Tone = 'ok' | 'warn' | 'bad';
 
-/**
- * Whether the checks the strip reads (database, storage) are all healthy: true when every one that
- * was reported is, false when any is not, null when none was reported so nothing can be claimed.
- */
-export function systemOk(statuses: readonly (string | undefined)[]): boolean | null {
-  const known = statuses.filter((status): status is string => !!status);
-  if (known.length === 0) return null;
-  return known.every((status) => status === 'Healthy');
-}
-
 export interface Verdict {
   text: string;
-  tone: Tone;
+  tone: Tone | 'unknown';
 }
 
 /**
- * The sentence under the greeting, built from what the page has already loaded. `needs` is the
- * number of rows in Needs you, `decision` whether one of them is a call only a person can make (a
- * failed run: retrying may send twice), and `systemOk` the result of {@link systemOk}.
- * "Your site is up" is said only when a check said so.
+ * The line when core did not answer (no route, not allowed, or an error). The console does not
+ * judge the site itself, so it says it does not know.
  */
-export function verdictFor({ needs, decision, systemOk: ok }: { needs: number; decision: boolean; systemOk: boolean | null }): Verdict {
-  const up = ok === true ? 'Your site is up. ' : '';
-  if (ok === false) {
-    return {
-      text:
-        needs === 0
-          ? 'Part of the system is not healthy.'
-          : `Part of the system is not healthy, and ${needs} ${needs === 1 ? 'thing needs' : 'things need'} you.`,
-      tone: 'bad',
-    };
-  }
-  if (needs === 0) {
-    return { text: ok === true ? 'Your site is up and nothing is waiting on you.' : 'Nothing is waiting on you.', tone: 'ok' };
-  }
-  return {
-    text: `${up}${needs} ${needs === 1 ? 'thing needs' : 'things need'} you${decision ? ', one of them a decision only you can make.' : '.'}`,
-    tone: decision ? 'bad' : 'warn',
-  };
-}
+export const VERDICT_UNKNOWN: Verdict = { text: 'Status unknown', tone: 'unknown' };
 
 /**
  * The sentence under the greeting from what GET /api/overview said. The dot colour is the server's

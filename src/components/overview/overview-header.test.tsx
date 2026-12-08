@@ -2,26 +2,21 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 
 let needs: { rows: { key: string; decision?: boolean }[]; isLoading: boolean; isError: boolean };
-let entries: Record<string, { status: string; duration: string }> | undefined;
 
 vi.mock('@/hooks/use-auth', () => ({ useAuth: () => ({ user: { userId: 'u1', username: 'ana_reyes', roles: ['Admin'] } }) }));
 vi.mock('@/hooks/use-tenants', () => ({
     useCurrentTenant: () => 'cafe',
     useMyTenants: () => ({ data: [{ slug: 'cafe', name: 'Kape Cafe' }] }),
 }));
-vi.mock('@/hooks/use-monitoring', () => ({ useHealthStatus: () => ({ data: entries ? { entries } : undefined }) }));
 let overview: { summary?: unknown; unavailable: boolean; isLoading: boolean; isError: boolean };
 vi.mock('@/hooks/use-overview-summary', () => ({ useOverviewSummary: () => overview }));
 vi.mock('@/hooks/use-needs-you', () => ({ useNeedsYou: () => needs }));
 
 const { OverviewHeader } = await import('./overview-header');
 
-const healthy = { postgres: { status: 'Healthy', duration: '00:00:00.004' }, storage: { status: 'Healthy', duration: '00:00:00.01' } };
-
 beforeEach(() => {
     overview = { unavailable: true, isLoading: false, isError: false };
     needs = { rows: [], isLoading: false, isError: false };
-    entries = healthy;
 });
 
 describe('the Overview heading', () => {
@@ -32,39 +27,6 @@ describe('the Overview heading', () => {
         expect(h1.className).toContain('tracking-[-0.035em]');
         expect(h1.textContent).toMatch(/^Good (morning|afternoon|evening), Ana$/);
         expect(screen.getByText(/^Kape Cafe · \w+day \d+ \w+$/)).toBeInTheDocument();
-    });
-
-    it('says the site is up and nothing waits, with a green dot', () => {
-        render(<OverviewHeader range={30} onRange={() => {}} />);
-        expect(screen.getByRole('status')).toHaveTextContent('Your site is up and nothing is waiting on you.');
-        expect(screen.getByTestId('verdict-dot').className).toContain('bg-success');
-    });
-
-    it('names a decision only the reader can make, with a red dot', () => {
-        needs = { rows: [{ key: 'runs', decision: true }, { key: 'bounces' }], isLoading: false, isError: false };
-        render(<OverviewHeader range={30} onRange={() => {}} />);
-        expect(screen.getByRole('status')).toHaveTextContent('Your site is up. 2 things need you, one of them a decision only you can make.');
-        expect(screen.getByTestId('verdict-dot').className).toContain('bg-destructive');
-    });
-
-    it('uses an amber dot when what waits is not a decision', () => {
-        needs = { rows: [{ key: 'bounces' }], isLoading: false, isError: false };
-        render(<OverviewHeader range={30} onRange={() => {}} />);
-        expect(screen.getByRole('status')).toHaveTextContent('Your site is up. 1 thing needs you.');
-        expect(screen.getByTestId('verdict-dot').className).toContain('bg-warning');
-    });
-
-    it('says nothing while Needs you is still loading', () => {
-        needs = { rows: [], isLoading: true, isError: false };
-        render(<OverviewHeader range={30} onRange={() => {}} />);
-        expect(screen.queryByRole('status')).toBeNull();
-    });
-
-    it('does not claim the site is up when the database check is not healthy', () => {
-        entries = { ...healthy, postgres: { status: 'Unhealthy', duration: '00:00:00' } };
-        render(<OverviewHeader range={30} onRange={() => {}} />);
-        expect(screen.getByRole('status')).toHaveTextContent('Part of the system is not healthy.');
-        expect(screen.getByTestId('verdict-dot').className).toContain('bg-destructive');
     });
 });
 
@@ -109,16 +71,67 @@ describe('the Overview verdict from GET /api/overview', () => {
         expect(screen.getByRole('status')).toHaveTextContent(/^Nothing is waiting on you\.$/);
     });
 
+    it('says the site is up and nothing waits, with a green dot, when the API says ok', () => {
+        overview = { summary: { verdict: 'ok', headline: 'All systems normal', health: { items: [] }, needsYou: [] }, unavailable: false, isLoading: false, isError: false };
+        render(<OverviewHeader range={30} onRange={() => {}} />);
+        expect(screen.getByRole('status')).toHaveTextContent('Your site is up and nothing is waiting on you.');
+        expect(screen.getByTestId('verdict-dot').className).toContain('bg-success');
+    });
+
     it('says nothing while the API has not answered', () => {
         overview = { unavailable: false, isLoading: true, isError: false };
         render(<OverviewHeader range={30} onRange={() => {}} />);
         expect(screen.queryByRole('status')).toBeNull();
     });
 
-    it('falls back to the page verdict when the API errors', () => {
-        overview = { unavailable: false, isLoading: false, isError: true };
+    it('keeps the verdict it has when a later refresh fails', () => {
+        overview = { summary: { verdict: 'warn', headline: '1 warning', health: { items: [] }, needsYou: [] }, unavailable: false, isLoading: false, isError: true };
         render(<OverviewHeader range={30} onRange={() => {}} />);
-        expect(screen.getByRole('status')).toHaveTextContent('Your site is up and nothing is waiting on you.');
+        expect(screen.getByRole('status')).toHaveTextContent('1 warning. Nothing is waiting on you.');
+        expect(screen.getByTestId('verdict-dot').className).toContain('bg-warning');
     });
 });
 
+describe('the Overview verdict when the API does not answer', () => {
+    const NOT_A_VERDICT = ['bg-success', 'bg-warning', 'bg-destructive'];
+
+    function expectUnknown() {
+        expect(screen.getByRole('status')).toHaveTextContent(/^Status unknown$/);
+        const dot = screen.getByTestId('verdict-dot');
+        expect(dot.className).toContain('bg-muted-foreground');
+        for (const colour of NOT_A_VERDICT) expect(dot.className).not.toContain(colour);
+    }
+
+    it('says the status is unknown, with a neutral dot, when the route is missing or refused', () => {
+        overview = { unavailable: true, isLoading: false, isError: false };
+        render(<OverviewHeader range={30} onRange={() => {}} />);
+        expectUnknown();
+    });
+
+    it('says the status is unknown, with a neutral dot, when the request or its body fails', () => {
+        overview = { unavailable: false, isLoading: false, isError: true };
+        render(<OverviewHeader range={30} onRange={() => {}} />);
+        expectUnknown();
+    });
+
+    it('does not guess from what the page loaded, even when that looks healthy', () => {
+        needs = { rows: [], isLoading: false, isError: false };
+        overview = { unavailable: true, isLoading: false, isError: false };
+        render(<OverviewHeader range={30} onRange={() => {}} />);
+        expectUnknown();
+    });
+
+    it('does not guess from what the page loaded, even when something needs a person', () => {
+        needs = { rows: [{ key: 'runs', decision: true }], isLoading: false, isError: false };
+        overview = { unavailable: true, isLoading: false, isError: false };
+        render(<OverviewHeader range={30} onRange={() => {}} />);
+        expectUnknown();
+    });
+
+    it('shows nothing, not unknown, while the first answer is pending', () => {
+        overview = { unavailable: false, isLoading: true, isError: false };
+        render(<OverviewHeader range={30} onRange={() => {}} />);
+        expect(screen.queryByRole('status')).toBeNull();
+        expect(screen.queryByText('Status unknown')).toBeNull();
+    });
+});

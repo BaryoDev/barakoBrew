@@ -17,6 +17,7 @@ moved. Which API a console works against is stated per release instead.
 
 ### Changed
 
+- The Overview verdict line shows only what the API says. When the API does not answer (no route, not allowed, an error), it reads "Status unknown" with a grey dot instead of a sentence the console worked out itself, and it shows nothing while the first answer is pending.
 - The tenants table lists Tenant first, then Status, and its Site mode column is now Mode. The rail's Save stays disabled until something has changed.
 - The quickstart starts console 1.16.0 by default.
 
