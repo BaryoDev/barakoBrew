@@ -48,7 +48,7 @@ import {
     type BlockSchema,
     type BlockType,
 } from '@/lib/blocks';
-import { idOf, idRefusal, idState, markerFor, shownId, type IdState } from '@/lib/block-id';
+import { idOf, idRefusal, idState, isBlockId, markerFor, shownId, type IdState } from '@/lib/block-id';
 import type { ContentTypeDefinition } from '@/types/schema';
 import { cn } from '@/lib/utils';
 
@@ -110,6 +110,26 @@ interface BlockIdInfo {
     state: IdState;
     refusal: (draft: string) => string | null;
 }
+
+/** The short flag on the row for an id the site would not simply place. */
+const ID_FLAG: Partial<Record<IdState, string>> = {
+    invalid: 'Id not valid',
+    repeated: 'Id repeated',
+    unplaced: 'Id not placed',
+    varies: 'Id depends on viewer',
+};
+
+/** What the open block says about an id the site would not simply place. */
+const ID_NOTE: Partial<Record<IdState, string>> = {
+    invalid: 'The site ignores this id, so no body line can place the block.',
+    repeated: 'An earlier block has this id, so the site places that one.',
+    unplaced: 'The site cannot place this block until its problems are fixed.',
+    viewer: 'The site places this block only for a signed-in viewer.',
+    varies: 'Another block has this id. Which one the site places depends on whether the viewer is signed in.',
+};
+
+/** The states in which a body line can place the block for somebody. */
+const COPYABLE: ReadonlySet<IdState> = new Set<IdState>(['ok', 'viewer', 'varies']);
 
 type Action = 'up' | 'down' | 'toggle';
 type Move = (from: number, to: number, action: Action | 'drag') => void;
@@ -640,22 +660,26 @@ function BlockRow({
                 {rawId !== undefined && (
                     <>
                         <span
-                            data-block-id
+                            data-block-id-chip
                             className={cn(
                                 'max-w-40 shrink-0 truncate font-mono text-xs',
-                                ids?.state === 'ok' ? 'text-muted-foreground' : 'text-warning',
+                                ids?.state === 'ok' || ids?.state === 'viewer' || ids?.state === 'ignored'
+                                    ? 'text-muted-foreground'
+                                    : 'text-warning',
                             )}
                         >
-                            {shownId(rawId)}
+                            <span className="sr-only">Id: </span>
+                            <span data-block-id>{shownId(rawId)}</span>
                         </span>
-                        {ids?.state === 'invalid' && <span className="text-warning shrink-0 text-xs">Id not valid</span>}
-                        {ids?.state === 'repeated' && <span className="text-warning shrink-0 text-xs">Id repeated</span>}
-                        {type && ids?.state === 'ok' && typeof rawId === 'string' && (
+                        {ids && ID_FLAG[ids.state] && (
+                            <span className="text-warning shrink-0 text-xs">{ID_FLAG[ids.state]}</span>
+                        )}
+                        {type && ids && COPYABLE.has(ids.state) && isBlockId(rawId) && (
                             <Button
                                 type="button"
                                 variant="ghost"
                                 size="icon-sm"
-                                aria-label={`Copy the body marker for ${name}`}
+                                aria-label={`Copy the body marker for ${rawId} on ${name}`}
                                 title="Copy marker"
                                 onClick={() => copyMarker(rawId)}
                             >
@@ -764,11 +788,16 @@ function BlockId({
 }) {
     const ids = useId();
     const toggleRef = useRef<HTMLButtonElement>(null);
+    const boxRef = useRef<HTMLInputElement>(null);
     const [open, setOpen] = useState(false);
     const [draft, setDraft] = useState('');
     const raw = idOf(item);
     const has = raw !== undefined;
     const refusal = draft === '' ? null : info.refusal(draft);
+
+    useEffect(() => {
+        if (open) boxRef.current?.focus();
+    }, [open]);
 
     const begin = () => {
         setDraft(typeof raw === 'string' ? raw : '');
@@ -821,11 +850,10 @@ function BlockId({
                     </Button>
                 )}
             </div>
-            {info.state === 'invalid' && (
-                <p className="text-warning text-xs">The site ignores this id, so no body line can place the block.</p>
-            )}
-            {info.state === 'repeated' && (
-                <p className="text-warning text-xs">An earlier block has this id, so the site places that one.</p>
+            {ID_NOTE[info.state] && (
+                <p className={cn('text-xs', info.state === 'viewer' ? 'text-muted-foreground' : 'text-warning')}>
+                    {ID_NOTE[info.state]}
+                </p>
             )}
             {!has && !open && (
                 <p className="text-muted-foreground text-xs">
@@ -833,10 +861,11 @@ function BlockId({
                 </p>
             )}
             {open && (
-                <div role="group" aria-label={`Id of ${name}`} className="space-y-1">
+                <div data-block-id-editor role="group" aria-label={`Id of ${name}`} className="space-y-1">
                     <Label htmlFor={`${ids}-id`}>Id</Label>
                     <div className="flex items-center gap-2">
                         <Input
+                            ref={boxRef}
                             id={`${ids}-id`}
                             value={draft}
                             autoComplete="off"
@@ -862,7 +891,7 @@ function BlockId({
                         </Button>
                     </div>
                     {refusal && (
-                        <p id={`${ids}-refusal`} className="text-destructive text-xs">
+                        <p id={`${ids}-refusal`} role="alert" className="text-destructive text-xs">
                             {refusal}
                         </p>
                     )}

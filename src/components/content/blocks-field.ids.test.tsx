@@ -3,7 +3,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState } from 'react';
 import { DynamicForm } from './dynamic-form';
-import { ID_RULE, ID_TAKEN } from '@/lib/block-id';
+import { ID_RULE, ID_TAKEN, ID_TAKEN_LATER } from '@/lib/block-id';
 import type { FieldDefinition } from '@/types/schema';
 
 /**
@@ -32,6 +32,12 @@ const SCHEMA = {
                 { name: 'src', kind: 'url', label: 'Image URL', required: true },
                 { name: 'alt', kind: 'text', label: 'Alternative text' },
             ],
+        },
+        {
+            type: 'members',
+            label: 'Members only',
+            perViewer: true,
+            fields: [{ name: 'text', kind: 'text', label: 'Words' }],
         },
         {
             type: 'columns',
@@ -80,6 +86,9 @@ const rich = (markdown: string, id?: unknown): Stored => ({
     props: { markdown },
 });
 const image = (src: string, id?: unknown): Stored => ({ type: 'image', ...(id !== undefined && { id }), props: { src } });
+const members = (id?: unknown): Stored => ({ type: 'members', ...(id !== undefined && { id }), props: {} });
+/** An image with no src, which the site skips and the row counts as a problem. */
+const broken = (id?: unknown): Stored => ({ type: 'image', ...(id !== undefined && { id }), props: {} });
 
 /** Opens a row and sets its id through the control, as an author would. */
 async function setId(name: string, text: string) {
@@ -124,11 +133,12 @@ describe('setting an id', () => {
 
         expect(saved.current).toEqual([rich('One'), { type: 'image', id: 'hero', props: { src: '/two.png' } }]);
         expect('id' in blocksOf(saved)[0]).toBe(false);
+        expect(Object.keys(blocksOf(saved)[1])).toEqual(['id', 'type', 'props']);
         expect(document.querySelector('[data-block-id]')).toHaveTextContent('hero');
         expect(document.querySelectorAll('[data-block-id]')).toHaveLength(1);
     });
 
-    it('writes the id when Enter is pressed in the box, and does not submit the entry form', async () => {
+    it('writes the id when Enter is pressed in the box, and takes the key press so nothing else acts on it', async () => {
         const saved = renderBlocks([rich('One')]);
         const group = await setId('Rich text, block 1', 'intro');
         const box = within(group).getByLabelText('Id');
@@ -221,6 +231,16 @@ describe('refusing an id', () => {
         expect(saved.current).toBe(initial);
     });
 
+    it('says a later block has the id when that is where it is, and writes nothing', async () => {
+        const initial = [rich('One'), image('/two.png', 'hero')];
+        const saved = renderBlocks(initial);
+        const group = await setId('Rich text, block 1', 'hero');
+
+        expect(within(group).getByText(ID_TAKEN_LATER)).toBeInTheDocument();
+        expect(within(group).getByRole('button', { name: 'Set id' })).toBeDisabled();
+        expect(saved.current).toBe(initial);
+    });
+
     it('compares exactly, so another case is another id', async () => {
         const saved = renderBlocks([rich('One', 'hero'), image('/two.png')]);
         const group = await setId('Image, block 2', 'Hero');
@@ -253,10 +273,10 @@ describe('an entry that already holds odd ids', () => {
     it('shows each id as stored and flags the ones the site would not use, without rewriting any', async () => {
         const initial = stored();
         const saved = renderBlocks(initial);
-        await screen.findByRole('button', { name: /^Rich text/ });
+        expect(await screen.findAllByRole('button', { name: /^Rich text/ })).toHaveLength(3);
 
         const shown = [...document.querySelectorAll('[data-block-id]')].map((el) => el.textContent);
-        expect(shown).toEqual(['intro', 'intro', 'not ok', '7', '""']);
+        expect(shown).toEqual(['intro', 'intro', '"not ok"', '7', '""']);
         expect(screen.getAllByText('Id repeated')).toHaveLength(1);
         expect(screen.getAllByText('Id not valid')).toHaveLength(3);
         expect(saved.calls).toBe(0);
@@ -265,11 +285,11 @@ describe('an entry that already holds odd ids', () => {
 
     it('offers a copy control only for the id the site would place', async () => {
         renderBlocks(stored());
-        await screen.findByRole('button', { name: /^Rich text/ });
+        expect(await screen.findAllByRole('button', { name: /^Rich text/ })).toHaveLength(3);
 
         const copies = screen.getAllByRole('button', { name: /^Copy the body marker/ });
         expect(copies).toHaveLength(1);
-        expect(copies[0]).toHaveAccessibleName('Copy the body marker for Rich text, block 1');
+        expect(copies[0]).toHaveAccessibleName('Copy the body marker for intro on Rich text, block 1');
     });
 
     it('leaves every stored id as it was through an unrelated edit', async () => {
@@ -299,6 +319,137 @@ describe('an entry that already holds odd ids', () => {
     });
 });
 
+describe('the id box', () => {
+    it('takes focus when it opens, and is labelled and described by what it says', async () => {
+        renderBlocks([rich('One')]);
+        const group = await setId('Rich text, block 1', 'not ok');
+        const box = within(group).getByLabelText('Id');
+
+        expect(box).toHaveFocus();
+        const refusal = within(group).getByRole('alert');
+        expect(refusal).toHaveTextContent(ID_RULE);
+        expect(box.getAttribute('aria-describedby')).toBe(refusal.id);
+        expect(refusal.id).not.toBe('');
+
+        fireEvent.change(box, { target: { value: 'fine' } });
+        expect(within(group).queryByRole('alert')).toBeNull();
+        expect(box).not.toHaveAttribute('aria-describedby');
+    });
+
+    it('shows a refusal as soon as it opens on a repeated id of its own', async () => {
+        renderBlocks([rich('One', 'intro'), image('/two.png', 'intro')]);
+        fireEvent.click(await screen.findByRole('button', { name: /^Image/ }));
+        fireEvent.click(screen.getByRole('button', { name: 'Change id of Image, block 2' }));
+
+        expect(within(screen.getByRole('group', { name: 'Id of Image, block 2' })).getByRole('alert')).toHaveTextContent(ID_TAKEN);
+    });
+
+    it('closes on Escape without writing, and puts focus back on its button', async () => {
+        const initial = [rich('One')];
+        const saved = renderBlocks(initial);
+        const group = await setId('Rich text, block 1', 'intro');
+        fireEvent.keyDown(within(group).getByLabelText('Id'), { key: 'Escape' });
+
+        expect(screen.queryByRole('group', { name: 'Id of Rich text, block 1' })).toBeNull();
+        expect(saved.calls).toBe(0);
+        expect(saved.current).toBe(initial);
+        expect(screen.getByRole('button', { name: 'Set an id for Rich text, block 1' })).toHaveFocus();
+    });
+
+    it('puts focus back on its button after Cancel and after Clear', async () => {
+        renderBlocks([rich('One', 'intro')]);
+        fireEvent.click(await screen.findByRole('button', { name: /^Rich text/ }));
+        fireEvent.click(screen.getByRole('button', { name: 'Change id of Rich text, block 1' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+        expect(screen.getByRole('button', { name: 'Change id of Rich text, block 1' })).toHaveFocus();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Clear id of Rich text, block 1' }));
+        expect(screen.getByRole('button', { name: 'Set an id for Rich text, block 1' })).toHaveFocus();
+    });
+
+    it('labels the id on the row for a screen reader', async () => {
+        renderBlocks([rich('One', 'intro')]);
+        await screen.findByRole('button', { name: /^Rich text/ });
+
+        const chip = document.querySelector('[data-block-id-chip]');
+        expect(chip?.textContent).toBe('Id: intro');
+        expect(document.querySelector('[data-block-id]')?.textContent).toBe('intro');
+    });
+});
+
+describe('which block the site places', () => {
+    it('does not place a block with problems, so it has no copy control and takes the id from nobody', async () => {
+        renderBlocks([broken('a'), image('/two.png', 'a')]);
+        expect(await screen.findAllByRole('button', { name: /^Image/ })).toHaveLength(2);
+
+        expect(screen.getByText('Id not placed')).toBeInTheDocument();
+        expect(screen.queryByText('Id repeated')).toBeNull();
+        const copies = screen.getAllByRole('button', { name: /^Copy the body marker/ });
+        expect(copies).toHaveLength(1);
+        expect(copies[0]).toHaveAccessibleName('Copy the body marker for a on Image, block 2');
+    });
+
+    it('says in the open block that the site cannot place it until its problems are fixed', async () => {
+        renderBlocks([broken('a')]);
+        fireEvent.click(await screen.findByRole('button', { name: /^Image/ }));
+        expect(screen.getByText('The site cannot place this block until its problems are fixed.')).toBeInTheDocument();
+    });
+
+    it('keeps the copy control on a per-viewer block and says it is drawn for a signed-in viewer', async () => {
+        renderBlocks([members('vip')]);
+        fireEvent.click(await screen.findByRole('button', { name: /^Members only/ }));
+
+        expect(screen.getByRole('button', { name: 'Copy the body marker for vip on Members only, block 1' })).toBeInTheDocument();
+        expect(screen.getByText('The site places this block only for a signed-in viewer.')).toBeInTheDocument();
+        expect(screen.queryByText(/^Id /)).toBeNull();
+    });
+
+    it('does not call either block ok when a per-viewer block shares an id with a later ordinary one', async () => {
+        renderBlocks([members('a'), image('/two.png', 'a')]);
+        await screen.findByRole('button', { name: /^Image/ });
+
+        expect(screen.getAllByText('Id depends on viewer')).toHaveLength(2);
+        expect(screen.queryByText('Id repeated')).toBeNull();
+        expect(screen.getAllByRole('button', { name: /^Copy the body marker/ })).toHaveLength(2);
+    });
+
+    it('says an ordinary block that shares an id with an earlier ordinary one is repeated, per-viewer or not', async () => {
+        renderBlocks([image('/one.png', 'a'), members('a')]);
+        await screen.findByRole('button', { name: /^Image/ });
+
+        expect(screen.getAllByText('Id repeated')).toHaveLength(1);
+        expect(screen.getAllByRole('button', { name: /^Copy the body marker/ })).toHaveLength(1);
+    });
+
+    it('still refuses a new id that a per-viewer block holds', async () => {
+        const initial = [members('a'), image('/two.png')];
+        const saved = renderBlocks(initial);
+        const group = await setId('Image, block 2', 'a');
+
+        expect(within(group).getByText(ID_TAKEN)).toBeInTheDocument();
+        expect(saved.current).toBe(initial);
+    });
+
+    it('gives a block of a type the site cannot draw no flag and no copy, and it does not make a later block repeated', async () => {
+        renderBlocks([{ type: 'pricing', id: 'a', props: {} }, image('/two.png', 'a')]);
+        await screen.findByRole('button', { name: /^Image/ });
+
+        expect([...document.querySelectorAll('[data-block-id]')].map((el) => el.textContent)).toEqual(['a', 'a']);
+        expect(screen.queryByText(/^Id (repeated|not valid|not placed)/)).toBeNull();
+        const copies = screen.getAllByRole('button', { name: /^Copy the body marker/ });
+        expect(copies).toHaveLength(1);
+        expect(copies[0]).toHaveAccessibleName('Copy the body marker for a on Image, block 2');
+    });
+
+    it('gives an unknown block that repeats an earlier known id no flag', async () => {
+        renderBlocks([image('/one.png', 'a'), { type: 'pricing', id: 'a', props: {} }]);
+        await screen.findByRole('button', { name: /^Image/ });
+
+        expect(screen.queryByText('Id repeated')).toBeNull();
+        expect(screen.getAllByRole('button', { name: /^Copy the body marker/ })).toHaveLength(1);
+    });
+});
+
 describe('moving blocks that hold ids', () => {
     it('keeps each id on its own block when blocks are reordered', async () => {
         const saved = renderBlocks([rich('One', 'a'), image('/two.png', 'b'), rich('Three')]);
@@ -321,7 +472,7 @@ describe('copying the marker', () => {
         const writeText = vi.fn().mockResolvedValue(undefined);
         Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
         renderBlocks([rich('One'), image('/two.png', 'hero-band')]);
-        fireEvent.click(await screen.findByRole('button', { name: 'Copy the body marker for Image, block 2' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Copy the body marker for hero-band on Image, block 2' }));
 
         expect(writeText).toHaveBeenCalledWith('{{block:hero-band}}');
         await vi.waitFor(() => expect(toast.success).toHaveBeenCalledWith('Copied {{block:hero-band}}'));
@@ -344,7 +495,7 @@ describe('copying the marker', () => {
 
         const copies = screen.getAllByRole('button', { name: /^Copy the body marker/ });
         expect(copies).toHaveLength(1);
-        expect(copies[0]).toHaveAccessibleName('Copy the body marker for Image, block 2');
+        expect(copies[0]).toHaveAccessibleName('Copy the body marker for hero on Image, block 2');
     });
 });
 
@@ -405,7 +556,7 @@ describe('the id is only ever text', () => {
         await screen.findByRole('button', { name: /^Rich text/ });
 
         expect(document.querySelector('img')).toBeNull();
-        expect(document.querySelector('[data-block-id]')).toHaveTextContent('"><img src=x onerror=alert(1)>');
+        expect(document.querySelector('[data-block-id]')?.textContent).toBe(JSON.stringify('"><img src=x onerror=alert(1)>'));
         expect(screen.getByText('Id not valid')).toBeInTheDocument();
     });
 });

@@ -1,14 +1,27 @@
 import { describe, expect, it } from 'vitest';
-import { ID_RULE, ID_TAKEN, MAX_BLOCK_ID, idOf, idRefusal, idState, isBlockId, markerFor, shownId } from '@/lib/block-id';
+import { ID_RULE, ID_TAKEN, ID_TAKEN_LATER, MAX_BLOCK_ID, idOf, idRefusal, idState, isBlockId, markerFor, shownId } from '@/lib/block-id';
 import { setId, withoutId, type BlockSchema } from '@/lib/blocks';
 
 const SCHEMA: BlockSchema = {
     version: 1,
     bindings: null,
-    blocks: [{ type: 'text', label: 'Text', layer: 'block', perViewer: false, fields: [] }],
+    blocks: [
+        { type: 'text', label: 'Text', layer: 'block', perViewer: false, fields: [] },
+        {
+            type: 'need',
+            label: 'Needs a value',
+            layer: 'block',
+            perViewer: false,
+            fields: [{ name: 'value', kind: 'text', required: true }],
+        },
+        { type: 'seen', label: 'Signed in', layer: 'block', perViewer: true, fields: [] },
+    ],
 };
 
 const text = (id?: unknown) => ({ type: 'text', ...(id !== undefined && { id }), props: {} });
+const need = (id?: unknown) => ({ type: 'need', ...(id !== undefined && { id }), props: {} });
+const seen = (id?: unknown) => ({ type: 'seen', ...(id !== undefined && { id }), props: {} });
+const states = (list: unknown[]) => list.map((_, i) => idState(SCHEMA, list, i));
 
 describe('isBlockId', () => {
     it('accepts what barakoPress accepts', () => {
@@ -51,6 +64,8 @@ describe('markerFor and shownId', () => {
 
     it('shows a stored id as text, and anything else as the JSON it is', () => {
         expect(shownId('intro')).toBe('intro');
+        expect(shownId(' a')).toBe('" a"');
+        expect(shownId('a b')).toBe('"a b"');
         expect(shownId('')).toBe('""');
         expect(shownId(7)).toBe('7');
         expect(shownId(null)).toBe('null');
@@ -64,9 +79,24 @@ describe('what the site makes of a stored id', () => {
         expect(list.map((_, i) => idState(SCHEMA, list, i))).toEqual(['none', 'ok', 'repeated', 'invalid', 'invalid', 'ok']);
     });
 
-    it('does not count a block the site cannot draw as holding an id', () => {
-        const list = [{ type: 'pricing', id: 'a', props: {} }, text('a')];
-        expect(idState(SCHEMA, list, 1)).toBe('ok');
+    it('does not count a block the site cannot draw as holding an id, and says nothing about it', () => {
+        const list = [{ type: 'pricing', id: 'a', props: {} }, text('a'), { type: 'pricing', id: 'a', props: {} }];
+        expect(states(list)).toEqual(['ignored', 'ok', 'ignored']);
+    });
+
+    it('says a block with problems is not placed, and does not let it take the id from a later block', () => {
+        expect(states([need('a'), text('a')])).toEqual(['unplaced', 'ok']);
+        expect(states([text('a'), need('a')])).toEqual(['ok', 'unplaced']);
+    });
+
+    it('leaves a per-viewer block with its own id as one drawn for a signed-in viewer', () => {
+        expect(states([seen('a')])).toEqual(['viewer']);
+    });
+
+    it('says which block the site places depends on the viewer when a per-viewer block and an ordinary one share an id', () => {
+        expect(states([seen('a'), text('a')])).toEqual(['varies', 'varies']);
+        expect(states([text('a'), seen('a')])).toEqual(['ok', 'repeated']);
+        expect(states([seen('a'), seen('a')])).toEqual(['viewer', 'repeated']);
     });
 
     it('reads the id of a stored block as stored', () => {
@@ -86,9 +116,11 @@ describe('refusing an id', () => {
         expect(idRefusal(SCHEMA, list, 1, '')).toBe(ID_RULE);
     });
 
-    it('refuses an id another block holds, before or after it, and allows the block its own', () => {
+    it('refuses an id another block holds, and says which way it lies, and allows the block its own', () => {
         expect(idRefusal(SCHEMA, list, 1, 'a')).toBe(ID_TAKEN);
-        expect(idRefusal(SCHEMA, list, 1, 'b')).toBe(ID_TAKEN);
+        expect(idRefusal(SCHEMA, list, 1, 'b')).toBe(ID_TAKEN_LATER);
+        expect(idRefusal(SCHEMA, [text('a'), text('b'), text()], 2, 'a')).toBe(ID_TAKEN);
+        expect(idRefusal(SCHEMA, [text('b'), text('a')], 0, 'a')).toBe(ID_TAKEN_LATER);
         expect(idRefusal(SCHEMA, list, 0, 'a')).toBeNull();
         expect(idRefusal(SCHEMA, list, 1, 'A')).toBeNull();
         expect(idRefusal(SCHEMA, list, 1, 'c')).toBeNull();
@@ -100,6 +132,11 @@ describe('setId and withoutId', () => {
         const block = { type: 'text', props: { value: 'x' }, extra: 1 };
         expect(setId(block, 'a')).toEqual({ type: 'text', props: { value: 'x' }, extra: 1, id: 'a' });
         expect(block).toEqual({ type: 'text', props: { value: 'x' }, extra: 1 });
+    });
+
+    it('puts a new id first, as the stored shape is written, and leaves an id that is there where it is', () => {
+        expect(Object.keys(setId({ type: 'text', props: {} }, 'a'))).toEqual(['id', 'type', 'props']);
+        expect(Object.keys(setId({ type: 'text', id: 'a', props: {} }, 'b'))).toEqual(['type', 'id', 'props']);
     });
 
     it('removes the key when cleared, so the block is saved as it was before it had one', () => {

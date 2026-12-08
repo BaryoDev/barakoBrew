@@ -382,10 +382,14 @@ export function setProp(item: unknown, name: string, value: unknown): BlockItem 
  * carries an `id` key at all, so an entry that does not use ids is stored as it always was.
  */
 export function setId(item: unknown, id: string | undefined): BlockItem {
-    const next = { ...(isRecord(item) ? item : {}) };
-    if (id === undefined) delete next.id;
-    else next.id = id;
-    return replaced(item, next);
+    const base = isRecord(item) ? item : {};
+    if (id === undefined) {
+        const next = { ...base };
+        delete next.id;
+        return replaced(item, next);
+    }
+    // A new id goes first, as the stored shape is written (id, type, props). An id that is there keeps its place.
+    return replaced(item, 'id' in base ? { ...base, id } : { id, ...base });
 }
 
 /** A copy of the block that does not take its id along, since the site names a block once. */

@@ -93,16 +93,26 @@ exactly `{{block:ID}}`. Open the block and choose **Set an id**. The row then sh
 button that copies the marker line. **Change id** and **Clear id** do the rest. A block with no id
 has no `id` key in the stored value, so entries that never use markers are stored as they were.
 
+The site reads a marker only when three things hold. The collection names this field as its
+`blocksField` and uses the `article` layout (a blog's posts do), and the marker is the only thing
+on a line of an ordinary paragraph, with a blank line above and below it. A marker in a code block,
+list, quote, table or heading, or with other text on its line, stays text. The id of a block in any
+other blocks field, such as a page's `Blocks`, places nothing. The console does not know which
+collection a field belongs to, so it offers the id on every blocks field and cannot check these.
+
 The id is a letter or digit first, then letters, digits, `_` and `-`, up to 64 characters, the same
 rule barakoPress applies. It is compared as written, so `Hero` and `hero` are two ids. A second block
 in the list cannot be given an id another one has, because the site places only the first. The
 console says so as you type and writes nothing until the id passes. The API still decides what is
 stored.
 
-An entry that already holds an id the site would not use (not valid, or the same as an earlier
-block's) shows it as stored with a note, and the console does not rewrite it. Blocks inside another
-block's slots show no id, because the site places only the blocks of the entry's own list. Saving a
-block as a reusable block leaves its id behind.
+An entry that already holds an id the site would not use (not valid, the same as an earlier
+block's, or on a block with problems that the site skips) shows it as stored with a note, and the
+console does not rewrite it. A block whose type the site cannot draw shows its id with no note,
+since the site never reads it. A block drawn only for a signed-in viewer keeps its copy button with
+a note, and when it shares an id with an ordinary block the note says which one the site places
+depends on the viewer. Blocks inside another block's slots show no id, because the site places only
+the blocks of the entry's own list. Saving a block as a reusable block leaves its id behind.
 
 ## Tones and style recipes
 

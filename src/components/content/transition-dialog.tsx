@@ -169,7 +169,15 @@ export function TransitionDialog({
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
+            <DialogContent
+                className="max-h-[90vh] overflow-y-auto sm:max-w-xl"
+                // Escape in the block id box closes the box, not the dialog under it and what was typed there.
+                onEscapeKeyDown={(event) => {
+                    if (event.target instanceof Element && event.target.closest('[data-block-id-editor]')) {
+                        event.preventDefault();
+                    }
+                }}
+            >
                 <DialogHeader>
                     <DialogTitle>{transition.name}</DialogTitle>
                     <DialogDescription>
