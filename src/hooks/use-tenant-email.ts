@@ -2,11 +2,12 @@
 
 import axios from 'axios';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, isForbidden, isNotFound } from '@/lib/api';
+import { api, apiErrorList, apiErrorMessage, isForbidden, isNotFound } from '@/lib/api';
+import { saysDefaultTenant } from '@/lib/tenant-email';
 
 /**
- * What `/api/tenant-settings/email` says about a tenant's mail sender. There is no field for the API
- * key, only whether one is set, and the console never asks for it.
+ * What `/api/tenant-settings/email` says about the signed-in tenant's mail sender. There is no field
+ * for the API key, only whether one is set, and the console never asks for it.
  */
 export interface TenantEmailSettings {
     tenant: string;
@@ -25,42 +26,50 @@ export type TenantEmailState =
 
 /**
  * The key of one tenant's sender. The handle is in it, so a sender read for one tenant never sits
- * under another's rail while the other's answer is on its way.
+ * under another's rail, including after the session moves to another tenant.
  */
 export const tenantEmailKey = (handle: string) => ['tenant-edit', handle, 'email'] as const;
 
 /**
- * The sender of the tenant being edited, read for that tenant and not for the session's. The API
- * resolves the tenant from the request, so the handle goes in `X-Tenant` on this call alone.
+ * The sender of the tenant the session is in. The API reads the tenant from the session, so this is
+ * asked only when the rail's tenant is that one: a call for any other tenant is refused.
  */
 export function useTenantEmail(handle: string, enabled = true) {
     return useQuery({
         queryKey: tenantEmailKey(handle),
         queryFn: async (): Promise<TenantEmailState> => {
             try {
-                const { data } = await api.get<TenantEmailSettings>('/api/tenant-settings/email', { forTenant: handle });
+                const { data } = await api.get<TenantEmailSettings>('/api/tenant-settings/email');
                 return { kind: 'ready', settings: data };
             } catch (error) {
                 if (isNotFound(error) || isForbidden(error)) return { kind: 'unavailable' };
-                if (axios.isAxiosError(error) && error.response?.status === 400) return { kind: 'default' };
+                // Only the default tenant's own answer. Any other 400 is a failure to read.
+                if (
+                    axios.isAxiosError(error) &&
+                    error.response?.status === 400 &&
+                    saysDefaultTenant([...apiErrorList(error), apiErrorMessage(error, '')])
+                ) {
+                    return { kind: 'default' };
+                }
                 throw error;
             }
         },
         enabled: enabled && handle !== '',
         staleTime: 0,
         refetchOnMount: 'always',
+        refetchOnWindowFocus: false,
     });
 }
 
 /**
- * Sets or clears a tenant's sender. Only `fromAddress` is ever sent: leaving `apiKey` out leaves the
- * stored key alone, and an empty `fromAddress` hands the tenant back to the host default.
+ * Sets or clears the sender. Only `fromAddress` is ever sent: leaving `apiKey` out leaves the stored
+ * key alone, and an empty `fromAddress` hands the tenant back to the host default.
  */
 export function useSaveTenantEmail() {
     const queryClient = useQueryClient();
     return useMutation({
-        mutationFn: async ({ handle, fromAddress }: { handle: string; fromAddress: string }) =>
-            (await api.put<TenantEmailSettings>('/api/tenant-settings/email', { fromAddress }, { forTenant: handle })).data,
+        mutationFn: async ({ fromAddress }: { handle: string; fromAddress: string }) =>
+            (await api.put<TenantEmailSettings>('/api/tenant-settings/email', { fromAddress })).data,
         onSuccess: (settings, { handle }) => {
             // The answer is the whole sender as stored, so it replaces what the rail read.
             const next: TenantEmailState = { kind: 'ready', settings };

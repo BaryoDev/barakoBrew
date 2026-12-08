@@ -62,11 +62,6 @@ beforeEach(() => {
         }
         if (url === '/api/tenants/members') return page([MEMBER]);
         if (url === '/api/tenants/members/roles') return page([]);
-        // The rail reads the tenant's sender and site entry. This API has neither route and no site type.
-        if (url === '/api/tenant-settings/email') {
-            throw Object.assign(new Error('404'), { isAxiosError: true, response: { status: 404 } });
-        }
-        if (url === '/api/content-types') return page([]);
         throw new Error(`unexpected GET ${url}`);
     });
 });
@@ -129,6 +124,43 @@ describe('the Tenants screen', () => {
         // Tenant first, as drawn, and the column is called Mode.
         const headers = screen.getAllByRole('columnheader').map((h) => h.textContent);
         expect(headers.slice(0, 3)).toEqual(['Tenant', 'Status', 'Mode']);
+    });
+
+    it('takes the initial from a whole character, and skips a bracket or a symbol', async () => {
+        session.user.roles = ['SuperAdmin'];
+        const fallback = vi.mocked(api.get).getMockImplementation()!;
+        vi.mocked(api.get).mockImplementation(async (url: string, ...rest: unknown[]) => {
+            if (url === '/api/tenants') {
+                return page([
+                    { ...TENANT, name: '(Acme) \u{1F600} Club' },
+                    // A mathematical capital is one character made of a surrogate pair.
+                    { ...TENANT, id: 't-3', slug: 'astro', name: '\u{1D4D0}stro Nova' },
+                    { ...TENANT, id: 't-4', slug: 'plain', name: '!!!' },
+                ]);
+            }
+            return (fallback as (u: string, ...r: unknown[]) => unknown)(url, ...rest);
+        });
+        await renderPage();
+
+        const tile = (name: string) => within(screen.getByText(name).closest('tr')!).getByTestId('tenant-tile');
+        expect(tile('(Acme) \u{1F600} Club')).toHaveTextContent(/^AC$/);
+        expect(tile('\u{1D4D0}stro Nova')).toHaveTextContent(/^\u{1D4D0}N$/u);
+        // No word starts with a letter or digit, so the handle gives it.
+        expect(tile('!!!')).toHaveTextContent(/^P$/);
+    });
+
+    it('labels a stored lowercase mode as the Site screen does', async () => {
+        session.user.roles = ['SuperAdmin'];
+        const fallback = vi.mocked(api.get).getMockImplementation()!;
+        vi.mocked(api.get).mockImplementation(async (url: string, ...rest: unknown[]) => {
+            if (url === '/api/tenants') return page([{ ...TENANT, siteMode: 'private' }]);
+            return (fallback as (u: string, ...r: unknown[]) => unknown)(url, ...rest);
+        });
+        await renderPage();
+
+        const row = screen.getByText('North club').closest('tr')!;
+        expect(within(row).getByText('Private')).toBeInTheDocument();
+        expect(within(row).queryByText('private')).not.toBeInTheDocument();
     });
 
     it('opens the tenant in a rail when its row is clicked', async () => {

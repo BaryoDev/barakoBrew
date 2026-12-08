@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
 import { Button } from '@/components/ui/button';
@@ -13,6 +13,7 @@ import {
   domainClash,
   domainProblems,
   useCreateTenant,
+  useCurrentTenant,
   useUpdateTenant,
   useVerifyDomain,
   TENANT_STATUSES,
@@ -22,7 +23,7 @@ import {
 import { useTenantEmail, useSaveTenantEmail } from '@/hooks/use-tenant-email';
 import { useTenantSiteEntry, useSaveTenantSiteMode } from '@/hooks/use-tenant-site-mode';
 import { apiErrorMessage, isConflict } from '@/lib/api';
-import { SITE_MODE_FIELD, readMode, sameMode } from '@/lib/site-mode';
+import { SITE_MODE_FIELD, modeLabel, readMode, sameMode } from '@/lib/site-mode';
 import { MailSenderCard, SiteModeBlock, sectionLabel } from './tenant-rail-site-mail';
 
 // The format mirrors the server (TenantHandles): 3-40 chars, lowercase alphanumerics + hyphens,
@@ -99,8 +100,17 @@ interface SaveReport {
   saved: Part[];
   failed: Part;
   message: string;
+  /** The words are already shown under the field that caused them. */
+  inline: boolean;
   notSent: Part[];
 }
+
+/** What a refused write says when the API gave no words of its own. */
+const FALLBACKS: Record<Part, string> = {
+  tenant: 'Could not save the tenant.',
+  site: 'Could not save the site mode.',
+  sender: 'Could not save the mail sender.',
+};
 
 const names = (parts: Part[]) => parts.map((p) => PART_NAMES[p]).join(', ');
 
@@ -116,9 +126,12 @@ function Body({ tenant, onClose, onPending }: { tenant: Tenant | null; onClose: 
   const verify = useVerifyDomain();
   const saveSender = useSaveTenantEmail();
   const saveMode = useSaveTenantSiteMode();
-  // Both read the tenant being edited, which is usually not the one the operator is signed in to.
-  const site = useTenantSiteEntry(handle, !isNew);
-  const email = useTenantEmail(handle, !isNew);
+  // The API reads the tenant for the site entry and the sender from the session. For any other
+  // tenant it would refuse both, so nothing is asked and the rail shows them read only.
+  const sessionTenant = useCurrentTenant();
+  const inSession = !isNew && sessionTenant === handle;
+  const site = useTenantSiteEntry(handle, inSession);
+  const email = useTenantEmail(handle, inSession);
 
   const readStatus = tenant ? tenantStatus(tenant) : 'Active';
   const [name, setName] = useState(tenant?.name ?? '');
@@ -142,6 +155,11 @@ function Body({ tenant, onClose, onPending }: { tenant: Tenant | null; onClose: 
   const [senderDraft, setSenderDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [report, setReport] = useState<SaveReport | null>(null);
+  const failureRef = useRef<HTMLParagraphElement>(null);
+  // A failed save leaves focus on the button that was pressed, which is disabled while it runs.
+  useEffect(() => {
+    if (report) failureRef.current?.focus();
+  }, [report]);
 
   const shownHandle = isNew ? (handleEdited ? handleInput : slugFrom(name)) : tenant.slug;
   const handleFormatOk = HANDLE_RE.test(shownHandle);
@@ -242,9 +260,15 @@ function Body({ tenant, onClose, onPending }: { tenant: Tenant | null; onClose: 
           clashMessage ??
           (part === 'site' && isConflict(err)
             ? 'Someone else changed the site entry. It was read again, so check the mode and save again.'
-            : apiErrorMessage(err, 'The API refused it.'));
-        setReport({ saved, failed: part, message, notSent: order.slice(i + 1) });
-        toast.error(`${PART_NAMES[part]} was not saved. ${message}`);
+            : apiErrorMessage(err, FALLBACKS[part]));
+        // The words are announced once, in the report. A domain clash is also shown under Domains.
+        setReport({
+          saved,
+          failed: part,
+          message: clashMessage ? 'See the domain error above.' : message,
+          inline: clashMessage !== null,
+          notSent: order.slice(i + 1),
+        });
         return;
       }
     }
@@ -365,9 +389,9 @@ function Body({ tenant, onClose, onPending }: { tenant: Tenant | null; onClose: 
 
         {!isNew && (
           <SiteModeBlock
-            handle={handle}
+            inSession={inSession}
             listedMode={tenant.siteMode ?? null}
-            listedLabel={orDash(tenant.siteMode)}
+            listedLabel={orDash(tenant.siteMode ? modeLabel(tenant.siteMode) : null)}
             state={site}
             draft={modeDraft}
             onDraft={setModeDraft}
@@ -405,7 +429,7 @@ function Body({ tenant, onClose, onPending }: { tenant: Tenant | null; onClose: 
                             disabled={verifying !== null}
                             onClick={() => void checkDomain(d)}
                           >
-                            {verifying === d ? 'Checking…' : 'Verify'}
+                            {verifying === d ? 'Checking...' : 'Verify'}
                             <span className="sr-only"> {d}</span>
                           </Button>
                         )}
@@ -457,6 +481,7 @@ function Body({ tenant, onClose, onPending }: { tenant: Tenant | null; onClose: 
 
         {!isNew && (
           <MailSenderCard
+            inSession={inSession}
             state={email.data}
             failed={email.isError && !email.data}
             retry={() => void email.refetch()}
@@ -482,9 +507,14 @@ function Body({ tenant, onClose, onPending }: { tenant: Tenant | null; onClose: 
 
       <div className="border-border grid gap-2 border-t px-5 py-3.5">
         {report && (
-          <div role="status" data-testid="save-report" className="text-xs leading-normal">
+          <div data-testid="save-report" className="text-xs leading-normal">
             {report.saved.length > 0 && <p className="text-muted-foreground">Saved: {names(report.saved)}.</p>}
-            <p className="text-destructive">
+            <p
+              ref={failureRef}
+              tabIndex={-1}
+              role={report.inline ? undefined : 'alert'}
+              className="text-destructive outline-none"
+            >
               Not saved: {PART_NAMES[report.failed]}. {report.message}
             </p>
             {report.notSent.length > 0 && <p className="text-muted-foreground">Not sent yet: {names(report.notSent)}.</p>}
@@ -502,7 +532,7 @@ function Body({ tenant, onClose, onPending }: { tenant: Tenant | null; onClose: 
             variant={status !== 'Active' && (isNew || status !== base.status) ? 'destructive' : 'default'}
             disabled={!canSave}
           >
-            {pending ? 'Saving…' : saveLabel(isNew, isNew ? undefined : base.status, status)}
+            {pending ? 'Saving...' : saveLabel(isNew, isNew ? undefined : base.status, status)}
           </Button>
         </div>
       </div>
@@ -510,7 +540,7 @@ function Body({ tenant, onClose, onPending }: { tenant: Tenant | null; onClose: 
   );
 }
 
-/** The 420px rail for one tenant. `target` is a tenant to edit, `'new'` for an empty one, null when closed. */
+/** The 440px rail for one tenant. `target` is a tenant to edit, `'new'` for an empty one, null when closed. */
 export function TenantRail({ target, onClose }: { target: Tenant | 'new' | null; onClose: () => void }) {
   const [pending, setPending] = useState(false);
   // The Sheet slides out after `target` goes null, so keep drawing the last one until it is gone.
@@ -524,7 +554,7 @@ export function TenantRail({ target, onClose }: { target: Tenant | 'new' | null;
         onEscapeKeyDown={(e) => pending && e.preventDefault()}
         onPointerDownOutside={(e) => pending && e.preventDefault()}
         onInteractOutside={(e) => pending && e.preventDefault()}
-        className="w-[min(420px,100%)] gap-0 p-0 sm:max-w-[420px]"
+        className="w-[min(440px,100%)] gap-0 p-0 sm:max-w-[440px]"
       >
         {shown && (
           <Body key={shown === 'new' ? 'new' : shown.slug} tenant={shown === 'new' ? null : shown} onClose={onClose} onPending={setPending} />

@@ -26,6 +26,15 @@ export const MODE_NOTES: Record<string, string> = {
         'Every public route answers 404 unless the request carries a share key or a signed-in viewer who may read the site.',
 };
 
+/** What the Site screen and the tenant rail say when a tenant holds more than one site entry. */
+export const multipleSiteEntriesNote = (count: number) =>
+    `This tenant holds ${count} site entries. This screen edits the oldest, and a renderer may read another.`;
+
+/** The mode as it is written in the labels above, whatever its case when stored. Any other value as stored. */
+export function modeLabel(value: string): string {
+    return [LIVE, HOLDING, PRIVATE].find((label) => sameMode(label, value)) ?? value;
+}
+
 const DEFAULT_MODES: FieldOption[] = [
     { value: LIVE, label: LIVE },
     { value: HOLDING, label: HOLDING },

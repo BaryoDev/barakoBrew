@@ -12,7 +12,7 @@ import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { IconPlus, IconServer } from '@/components/icons';
 import { TenantMembers } from '@/components/tenant-members';
-import { HOLDING, LIVE, PRIVATE, sameMode } from '@/lib/site-mode';
+import { HOLDING, LIVE, PRIVATE, modeLabel, sameMode } from '@/lib/site-mode';
 import { TenantRail, orDash } from './tenant-rail';
 
 const SIGN_UP_LABELS: Record<string, string> = {
@@ -27,23 +27,28 @@ function statusTone(t: Tenant) {
   return t.isActive ? ('success' as const) : ('warning' as const);
 }
 
-/** The mode as a chip. A mode the console has no tone for shows as it was stored, in a plain one. */
+/** The mode as a chip, labelled as the Site screen labels it. A mode the console has no tone for shows as stored. */
 function ModeChip({ mode }: { mode: string | null | undefined }) {
   if (!mode) return <>{orDash(mode)}</>;
   const tone = sameMode(mode, LIVE) ? 'success' : sameMode(mode, HOLDING) ? 'warning' : sameMode(mode, PRIVATE) ? 'accent' : 'muted';
-  return <StatusBadge tone={tone}>{mode}</StatusBadge>;
+  return <StatusBadge tone={tone}>{modeLabel(mode)}</StatusBadge>;
 }
 
-/** Up to two capitals, one from each of the first two words of the name. */
+/** The first letter or digit of a word, whole: a character outside the basic plane is one, not half a pair. */
+function firstCharacter(word: string): string | undefined {
+  return Array.from(word).find((c) => /[\p{L}\p{N}]/u.test(c));
+}
+
+/** Up to two capitals, one from each of the first two words of the name, else the first of the handle. */
 function initials(name: string, slug: string): string {
   const letters = name
     .split(/[\s·]+/)
-    .filter(Boolean)
-    .map((w) => w[0])
+    .map(firstCharacter)
+    .filter((c): c is string => c !== undefined)
     .slice(0, 2)
     .join('')
     .toUpperCase();
-  return letters || slug.slice(0, 1).toUpperCase();
+  return letters || firstCharacter(slug)?.toUpperCase() || '?';
 }
 
 export default function TenantsPage() {

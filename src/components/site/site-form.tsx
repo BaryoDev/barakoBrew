@@ -8,6 +8,7 @@ import { apiErrorMessage, isNotFound } from '@/lib/api';
 import { SaveConflictError, type SaveBase } from '@/lib/concurrent-save';
 import { conflictReason, useConcurrentSave } from '@/hooks/use-concurrent-save';
 import { rebaseEdit } from '@/lib/rebase';
+import { multipleSiteEntriesNote } from '@/lib/site-mode';
 import { statusMeta } from '@/lib/status-vocabulary';
 import { ContentStatus, type ContentDetailRead } from '@/types/content';
 import type { ContentTypeDefinition } from '@/types/schema';
@@ -236,8 +237,7 @@ export function SiteForm({
                     role="alert"
                     className="border-warning/40 bg-[var(--warning-soft)] text-warning mb-4 rounded-xl border px-4 py-3 text-sm font-semibold"
                 >
-                    This tenant holds {state.stored} site entries. This screen edits the oldest, and a renderer may
-                    read another.
+                    {multipleSiteEntriesNote(state.stored)}
                 </div>
             )}
 
