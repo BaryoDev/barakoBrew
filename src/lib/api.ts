@@ -136,6 +136,12 @@ api.interceptors.request.use((config) => {
             config.headers['X-Tenant'] = tenant;
         }
     }
+    // A call that names its own tenant wins over the session's. It is for reading or writing
+    // another tenant's settings from a screen that edits one. It never touches the session: the
+    // token stays the operator's, and the API refuses the call if that token may not act there.
+    if (config.forTenant) {
+        config.headers['X-Tenant'] = config.forTenant;
+    }
     return config;
 });
 
@@ -236,6 +242,8 @@ declare module 'axios' {
     interface AxiosRequestConfig {
         /** A 401 on this request is passed on as is: no session refresh and no redirect to sign-in. */
         skipAuthRefresh?: boolean;
+        /** The handle of the tenant this one call acts on, sent as X-Tenant in place of the session's tenant. */
+        forTenant?: string;
     }
 }
 

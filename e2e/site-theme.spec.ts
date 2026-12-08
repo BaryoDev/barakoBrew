@@ -155,6 +155,63 @@ test('a domain another tenant holds is refused inline with the API sentence', as
     expect(puts[0]).toMatchObject({ Name: 'Baryo', IsActive: true, Domains: ['baryo.dev', 'rckoronadal.org'] });
 });
 
+const MODE_SITE_TYPE = {
+    ...SITE_TYPE,
+    fields: [
+        ...SITE_TYPE.fields,
+        {
+            name: 'Mode',
+            displayName: 'Site mode',
+            type: 'choice',
+            isRequired: false,
+            options: ['Live', 'Holding', 'Private'].map((value) => ({ value, label: value })),
+        },
+    ],
+};
+
+test('the tenant rail changes the site mode and the mail sender of the tenant it edits', async ({ page }) => {
+    const tenant = { id: 't1', slug: 'baryo', name: 'Baryo', status: 'Active', isActive: true, domains: ['baryo.dev'], siteMode: 'Live' };
+    const writes: { url: string; tenant: string | undefined; body: unknown }[] = [];
+    await stubContentTypes(page, [ARTICLE, MODE_SITE_TYPE]);
+    await page.route(/\/api\/tenants(\?|$)/, (r) => r.fulfill({ json: pageOf([tenant]) }));
+    await page.route('**/api/tenants/members**', (r) => r.fulfill({ json: pageOf([]) }));
+    await page.route(/\/api\/contents(\?|$)/, (r) => {
+        const type = new URL(r.request().url()).searchParams.get('contentType');
+        return r.fulfill({ json: pageOf(type === 'site' ? [siteEntry({ Name: 'Baryo', Mode: 'Live' })] : []) });
+    });
+    await page.route(`**/api/contents/${ID}`, (r) => {
+        if (r.request().method() === 'PUT') {
+            writes.push({ url: r.request().url(), tenant: r.request().headers()['x-tenant'], body: r.request().postDataJSON() });
+            return r.fulfill({ json: { id: ID, version: 4 } });
+        }
+        return r.fulfill({ json: siteEntry({ Name: 'Baryo', Mode: 'Live' }) });
+    });
+    await page.route(/\/api\/tenant-settings\/email(\?|$)/, (r) => {
+        if (r.request().method() === 'PUT') {
+            const body = r.request().postDataJSON() as { fromAddress: string };
+            writes.push({ url: r.request().url(), tenant: r.request().headers()['x-tenant'], body });
+            return r.fulfill({ json: { tenant: 'baryo', apiKeySet: false, fromAddress: body.fromAddress } });
+        }
+        return r.fulfill({ json: { tenant: 'baryo', apiKeySet: false, fromAddress: '' } });
+    });
+
+    await page.goto('/tenants');
+    await page.getByRole('button', { name: /^Baryo/ }).click();
+    const rail = page.getByRole('dialog');
+
+    await rail.getByRole('radio', { name: 'Holding' }).click();
+    await rail.getByRole('textbox', { name: 'From address' }).fill('hello@baryo.dev');
+    await rail.getByRole('button', { name: 'Save', exact: true }).click();
+
+    await expect.poll(() => writes.length).toBe(2);
+    // The signed-in session is the default tenant's. Each write names the tenant in the rail.
+    expect(writes.map((w) => w.tenant)).toEqual(['baryo', 'baryo']);
+    expect(writes[0].url).toContain(`/api/contents/${ID}`);
+    expect(writes[0].body).toMatchObject({ id: ID, version: 3, data: { Name: 'Baryo', Mode: 'Holding' } });
+    expect(writes[1].url).toContain('/api/tenant-settings/email');
+    expect(writes[1].body).toEqual({ fromAddress: 'hello@baryo.dev' });
+});
+
 const THEMED_SITE_TYPE = {
     ...SITE_TYPE,
     fields: [

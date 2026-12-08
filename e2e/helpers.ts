@@ -169,6 +169,9 @@ export async function stubShell(page: Page) {
     await page.route(/\/api\/workflows\/health(\?|$)/, (r) => r.fulfill({ status: 404, json: {} }));
     await page.route(/\/api\/workflow-runs(\?|$)/, (r) => r.fulfill({ json: pageOf([]) }));
     await page.route(/\/api\/email-events(\?|$)/, (r) => r.fulfill({ json: [] }));
+    // The tenant rail reads the tenant's own mail sender. Answered as an API before the route
+    // answers it, so the card is left out. A spec about the card registers its own route.
+    await page.route(/\/api\/tenant-settings\/email(\?|$)/, (r) => r.fulfill({ status: 404, json: {} }));
 
     // The rail asks the API which modules it runs and leaves out the items for the ones it does
     // not. A deployment running everything is what these specs describe, so this answers with every

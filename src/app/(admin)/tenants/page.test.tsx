@@ -62,6 +62,11 @@ beforeEach(() => {
         }
         if (url === '/api/tenants/members') return page([MEMBER]);
         if (url === '/api/tenants/members/roles') return page([]);
+        // The rail reads the tenant's sender and site entry. This API has neither route and no site type.
+        if (url === '/api/tenant-settings/email') {
+            throw Object.assign(new Error('404'), { isAxiosError: true, response: { status: 404 } });
+        }
+        if (url === '/api/content-types') return page([]);
         throw new Error(`unexpected GET ${url}`);
     });
 });
@@ -96,6 +101,34 @@ describe('the Tenants screen', () => {
             '/api/tenants',
             { Handle: 'south-club', Name: 'South club', Status: 'Active', Domains: [] },
         ]);
+    });
+
+    it('shows each tenant as an initial tile and its site mode as a chip', async () => {
+        session.user.roles = ['SuperAdmin'];
+        const fallback = vi.mocked(api.get).getMockImplementation()!;
+        vi.mocked(api.get).mockImplementation(async (url: string, ...rest: unknown[]) => {
+            if (url === '/api/tenants') {
+                return page([
+                    TENANT,
+                    { ...TENANT, id: 't-3', slug: 'east', name: 'East Side club', siteMode: 'Holding' },
+                    { ...TENANT, id: 't-4', slug: 'west', name: 'West', siteMode: 'Private' },
+                ]);
+            }
+            return (fallback as (u: string, ...r: unknown[]) => unknown)(url, ...rest);
+        });
+        await renderPage();
+
+        const row = (name: string) => screen.getByText(name).closest('tr')!;
+        // Capitals from the first two words, and the first letter alone for a one word name.
+        expect(within(row('North club')).getByTestId('tenant-tile')).toHaveTextContent('NC');
+        expect(within(row('East Side club')).getByTestId('tenant-tile')).toHaveTextContent('ES');
+        expect(within(row('West')).getByTestId('tenant-tile')).toHaveTextContent('W');
+        expect(within(row('North club')).getByText('Live')).toBeInTheDocument();
+        expect(within(row('East Side club')).getByText('Holding')).toBeInTheDocument();
+        expect(within(row('West')).getByText('Private')).toBeInTheDocument();
+        // Tenant first, as drawn, and the column is called Mode.
+        const headers = screen.getAllByRole('columnheader').map((h) => h.textContent);
+        expect(headers.slice(0, 3)).toEqual(['Tenant', 'Status', 'Mode']);
     });
 
     it('opens the tenant in a rail when its row is clicked', async () => {
