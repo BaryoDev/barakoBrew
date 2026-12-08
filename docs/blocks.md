@@ -86,6 +86,24 @@ site ignores such a name, so the editor does too.
 The site type needs a JSON field called `Presets` for this. Without one the palette says so and
 nothing offers to save.
 
+## Block ids
+
+A block in an entry's own list can carry an `id`, so a post body can place it with a line that is
+exactly `{{block:ID}}`. Open the block and choose **Set an id**. The row then shows the id and a
+button that copies the marker line. **Change id** and **Clear id** do the rest. A block with no id
+has no `id` key in the stored value, so entries that never use markers are stored as they were.
+
+The id is a letter or digit first, then letters, digits, `_` and `-`, up to 64 characters, the same
+rule barakoPress applies. It is compared as written, so `Hero` and `hero` are two ids. A second block
+in the list cannot be given an id another one has, because the site places only the first. The
+console says so as you type and writes nothing until the id passes. The API still decides what is
+stored.
+
+An entry that already holds an id the site would not use (not valid, or the same as an earlier
+block's) shows it as stored with a note, and the console does not rewrite it. Blocks inside another
+block's slots show no id, because the site places only the blocks of the entry's own list. Saving a
+block as a reusable block leaves its id behind.
+
 ## Tones and style recipes
 
 A tenant's own tones (`Tones`) and style recipes (`StyleRecipes`) are site settings, edited on the

@@ -377,6 +377,25 @@ export function setProp(item: unknown, name: string, value: unknown): BlockItem 
     return replaced(item, { ...base, props });
 }
 
+/**
+ * The block with its `id` set, or with the key removed for undefined. A block with no id never
+ * carries an `id` key at all, so an entry that does not use ids is stored as it always was.
+ */
+export function setId(item: unknown, id: string | undefined): BlockItem {
+    const next = { ...(isRecord(item) ? item : {}) };
+    if (id === undefined) delete next.id;
+    else next.id = id;
+    return replaced(item, next);
+}
+
+/** A copy of the block that does not take its id along, since the site names a block once. */
+export function withoutId(item: unknown): unknown {
+    if (!isRecord(item) || !('id' in item)) return item;
+    const next = { ...item };
+    delete next.id;
+    return next;
+}
+
 export function insertAt<T>(list: readonly T[], index: number, item: T): T[] {
     const next = [...list];
     next.splice(Math.max(0, Math.min(index, next.length)), 0, item);
