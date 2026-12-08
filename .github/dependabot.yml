@@ -54,6 +54,10 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 3
+    ignore:
+      # CI and package.json engines are on node 22, so the image stays on 22. The major is moved by hand.
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
 
   # The quickstart's images (postgres, the API, the console) are pinned the same way.
   - package-ecosystem: "docker-compose"
@@ -61,3 +65,8 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 3
+    ignore:
+      # A postgres 16 data volume does not start on a newer major, and the CMS tests and ships on 16.
+      # The major is moved by hand.
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
