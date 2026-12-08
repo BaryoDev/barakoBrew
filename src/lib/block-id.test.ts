@@ -31,7 +31,7 @@ describe('isBlockId', () => {
             'a\n',
             '\na',
             'é',
-            'ａ',
+            '\uff41',
             'a{b',
             '"><script>',
             'x'.repeat(MAX_BLOCK_ID + 1),
