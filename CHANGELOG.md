@@ -11,7 +11,7 @@ moved. Which API a console works against is stated per release instead.
 
 ### Added
 
-- The request editor picks a named query from the tenant's queries, with None to clear it. A saved slug that is not in the list stays selected and is marked not found. Against an API without the query list the picker is left out and the saved slug goes back unchanged. The notes saying a template cannot read a query are gone.
+- The request editor picks a named query from the tenant's queries, with None to clear it. A saved slug that is not in the list stays selected and is marked not found. Where the query list cannot be read the saved slug is shown read-only and goes back unchanged. The notes saying a template cannot read a query are gone.
 
 ### Changed
 
