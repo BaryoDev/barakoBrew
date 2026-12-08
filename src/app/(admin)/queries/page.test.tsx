@@ -15,6 +15,7 @@ vi.mock('@/lib/api', async () => {
 
 const { api, tokenStore } = await import('@/lib/api');
 const { default: QueriesPage } = await import('./page');
+const { queryListKey } = await import('@/hooks/use-queries');
 
 const SLUG = 'active-subscribers';
 
@@ -136,7 +137,7 @@ describe('the list after a failed refetch', () => {
         }) as typeof api.get);
 
         await act(async () => {
-            await client.refetchQueries({ queryKey: ['queries'], exact: true });
+            await client.refetchQueries({ queryKey: queryListKey('acme'), exact: true });
             // The cache is in its error state when refetchQueries resolves, but the screen is not:
             // react-query hands observers their update on a setTimeout(0), and an assertion made
             // before that fires reads the render from before the failure and proves nothing.
@@ -144,8 +145,8 @@ describe('the list after a failed refetch', () => {
         });
 
         // The precondition the fix is about: an error and cached data at the same time.
-        expect(client.getQueryState(['queries'])?.status).toBe('error');
-        expect(client.getQueryData(['queries'])).toBeDefined();
+        expect(client.getQueryState(queryListKey('acme'))?.status).toBe('error');
+        expect(client.getQueryData(queryListKey('acme'))).toBeDefined();
 
         expect(screen.getByText('Active subscribers')).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Delete Active subscribers' })).toBeInTheDocument();

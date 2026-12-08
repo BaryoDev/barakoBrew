@@ -204,6 +204,8 @@ export default function RequestsPage() {
   const queryListFailed = !queryList.data && queryList.isError;
   const queryListGone =
     queryListFailed && (isNotFound(queryList.error) || isForbidden(queryList.error));
+  // No data and no error yet: loading, or a request that has not started (paused offline).
+  const queryListPending = queryList.data === undefined && !queryListFailed;
   // A capped page cannot say a slug is missing, only that it is not on the first page.
   const queryListComplete = queryList.data !== undefined && queryList.data.totalItems <= queries.length;
   const queryListed = queries.some((q) => q.slug === draft?.querySlug);
@@ -518,6 +520,22 @@ export default function RequestsPage() {
             </div>
           </div>
 
+          {queryListGone && draft.querySlug.length > 0 && (
+            <div className="mt-4">
+              <Label htmlFor="request-query">Named query</Label>
+              <Input
+                id="request-query"
+                className="font-mono"
+                value={draft.querySlug}
+                readOnly
+                aria-describedby="request-query-hint"
+              />
+              <p id="request-query-hint" className="text-muted-foreground mt-1 text-[12px]">
+                The queries cannot be listed here, so the saved one is kept as it is.
+              </p>
+            </div>
+          )}
+
           {!queryListGone && (
             <div className="mt-4">
               <Label htmlFor="request-query">Named query</Label>
@@ -525,7 +543,7 @@ export default function RequestsPage() {
                 id="request-query"
                 className={FIELD}
                 value={draft.querySlug}
-                disabled={queryList.isLoading || queryListFailed}
+                disabled={queryListPending || queryListFailed}
                 aria-describedby="request-query-hint"
                 onChange={(e) => setDraft({ ...draft, querySlug: e.target.value })}
               >
@@ -542,7 +560,7 @@ export default function RequestsPage() {
                 ))}
               </select>
               <p id="request-query-hint" className="text-muted-foreground mt-1 text-[12px]">
-                {queryList.isLoading ? (
+                {queryListPending ? (
                   'Loading queries...'
                 ) : queryListFailed ? (
                   'The queries could not be listed, so the saved one is kept as it is.'

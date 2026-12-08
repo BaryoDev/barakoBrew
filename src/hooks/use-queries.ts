@@ -71,9 +71,21 @@ export const MAX_FILTERS = 10;
 /** The largest page the list endpoint will return, from PaginatedRequest.MaxPageSize. */
 const LIST_PAGE_SIZE = 100;
 
+/**
+ * The list's cache key. The tenant is in it, after 'queries', so another tenant's names never sit
+ * on screen while the new tenant's list loads, and the ['queries'] prefix the save and delete hooks
+ * invalidate on still matches it. 'list' keeps it apart from a query's own entry, whose key is the
+ * slug.
+ */
+export function queryListKey(tenant: string | null) {
+    return ['queries', 'list', tenant] as const;
+}
+
 export function useQueryDefinitions() {
+    const tenant = useCurrentTenant();
+
     return useQuery({
-        queryKey: ['queries'],
+        queryKey: queryListKey(tenant),
         queryFn: async () => {
             const response = await api.get<Paginated<QueryDefinition>>('/api/queries', {
                 params: { pageSize: LIST_PAGE_SIZE },

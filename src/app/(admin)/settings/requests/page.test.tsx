@@ -1,6 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query';
 import { AxiosError, AxiosHeaders } from 'axios';
 import type { RequestDefinition } from '@/hooks/use-requests';
 
@@ -74,7 +74,11 @@ function refusal(status: number) {
 
 type Queries = unknown | 'loading' | { status: number };
 
-function renderWith(request: RequestDefinition, queries: Queries) {
+function renderWith(
+  request: RequestDefinition,
+  queries: Queries,
+  configure: (client: QueryClient) => void = () => {},
+) {
   vi.mocked(api.get).mockImplementation((async (url: string) => {
     if (url === '/api/requests') return { data: page([request]) };
     if (url === '/api/connectors') return { data: page([CONNECTOR]) };
@@ -90,8 +94,11 @@ function renderWith(request: RequestDefinition, queries: Queries) {
   }) as typeof api.get);
   vi.mocked(api.post).mockResolvedValue({ data: request });
 
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  configure(client);
+
   render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <QueryClientProvider client={client}>
       <RequestsPage />
     </QueryClientProvider>,
   );
@@ -107,6 +114,10 @@ function postedBody(): Record<string, unknown> {
   expect(call).toBeDefined();
   return call![1] as Record<string, unknown>;
 }
+
+afterEach(() => {
+  onlineManager.setOnline(true);
+});
 
 beforeEach(() => {
   vi.mocked(api.get).mockReset();
@@ -162,19 +173,39 @@ describe('the named query on a request', () => {
     expect(document.body.textContent).not.toContain('filter-value-that-must-not-show');
   });
 
-  it.each([404, 403])('hides the select when the list answers %i, and posts the stored slug back', async (status) => {
+  it.each([404, 403])('swaps the select for the stored slug when the list answers %i, and posts it back', async (status) => {
     renderWith({ ...REQUEST, querySlug: 'open-incidents' }, { status });
     const save = await openEditor();
 
-    await waitFor(() => expect(api.get).toHaveBeenCalledWith('/api/queries', expect.anything()));
     await waitFor(() => expect(screen.queryByRole('combobox', { name: 'Named query' })).toBeNull());
     // The rest of the form is still there, so the select is gone for a reason and not by accident.
     expect(screen.getByRole('combobox', { name: 'Connector' })).toBeInTheDocument();
+    // The operator can still see which query the request uses.
+    const stored = screen.getByRole('textbox', { name: 'Named query' });
+    expect(stored).toHaveValue('open-incidents');
+    expect(stored).toHaveAttribute('readonly');
+    expect(screen.getByText(/queries cannot be listed here/)).toBeInTheDocument();
 
     fireEvent.click(save);
 
     await waitFor(() => expect(api.post).toHaveBeenCalled());
     expect(postedBody().querySlug).toBe('open-incidents');
+  });
+
+  it('shows nothing about queries when the list answers 404 and no query is stored', async () => {
+    renderWith(REQUEST, { status: 404 });
+    const save = await openEditor();
+
+    await waitFor(() => expect(screen.queryByText('Loading queries...')).toBeNull());
+    expect(screen.getByRole('combobox', { name: 'Connector' })).toBeInTheDocument();
+    expect(screen.queryByLabelText('Named query')).toBeNull();
+    expect(screen.queryByText(/queries cannot be listed/)).toBeNull();
+    expect(screen.queryByText(/No queries yet/)).toBeNull();
+
+    fireEvent.click(save);
+
+    await waitFor(() => expect(api.post).toHaveBeenCalled());
+    expect(postedBody().querySlug).toBeNull();
   });
 
   it('keeps a stored slug that is not in the list, marked not found, and saves it unchanged', async () => {
@@ -252,5 +283,48 @@ describe('the named query on a request', () => {
     expect(await screen.findByText('query.rows')).toBeInTheDocument();
     expect(screen.queryByText(/cannot read a named query/)).toBeNull();
     expect(screen.queryByText(/cannot read a query/)).toBeNull();
+  });
+
+  it('lists a stored slug that is in the list once, not again as a missing one', async () => {
+    renderWith({ ...REQUEST, querySlug: 'open-incidents' }, page([OPEN_INCIDENTS, SUBSCRIBERS]));
+    await openEditor();
+
+    const select = await screen.findByRole('combobox', { name: 'Named query' });
+    await waitFor(() => expect(select).toBeEnabled());
+    const values = within(select)
+      .getAllByRole('option')
+      .map((o) => (o as HTMLOptionElement).value);
+    expect(values).toEqual(['', 'open-incidents', 'active-subscribers']);
+    expect(select).toHaveValue('open-incidents');
+  });
+
+  it('saves the other query when one stored as A is switched to B', async () => {
+    renderWith({ ...REQUEST, querySlug: 'open-incidents' }, page([OPEN_INCIDENTS, SUBSCRIBERS]));
+    const save = await openEditor();
+
+    const select = await screen.findByRole('combobox', { name: 'Named query' });
+    await waitFor(() => expect(select).toBeEnabled());
+    fireEvent.change(select, { target: { value: 'active-subscribers' } });
+    fireEvent.click(save);
+
+    await waitFor(() => expect(api.post).toHaveBeenCalled());
+    expect(postedBody().querySlug).toBe('active-subscribers');
+  });
+
+  it('treats a list that has not started, such as one paused offline, as loading and not as empty', async () => {
+    renderWith({ ...REQUEST, querySlug: 'open-incidents' }, page([OPEN_INCIDENTS]), (client) => {
+      // Everything else on the page runs as normal. Only the queries list waits for the network.
+      client.setDefaultOptions({ queries: { retry: false, networkMode: 'always' } });
+      client.setQueryDefaults(['queries'], { networkMode: 'online' });
+      onlineManager.setOnline(false);
+    });
+    await openEditor();
+
+    const select = await screen.findByRole('combobox', { name: 'Named query' });
+    expect(select).toBeDisabled();
+    expect(select).toHaveValue('open-incidents');
+    expect(screen.getByText('Loading queries...')).toBeInTheDocument();
+    expect(screen.queryByText(/No queries yet/)).toBeNull();
+    expect(api.get).not.toHaveBeenCalledWith('/api/queries', expect.anything());
   });
 });
