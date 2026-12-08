@@ -46,14 +46,15 @@ export function OverviewHeader({ range, onRange }: { range: Range; onRange: (ran
   // Only core's verdict is shown. While the first answer is pending the line is left out, so it
   // never flashes "unknown". A summary already read stays on screen when a later refetch fails.
   // With no summary after core answered 404 or 403, or the request or its body failed, the line
-  // says the status is unknown, but not while a request is in flight: coming back to an errored
-  // query refetches it with no data, and core may be about to answer. Once unknown is on screen
-  // for this tenant it stays through the 30 second poll, and goes when an answer arrives or the
-  // tenant changes.
+  // says the status is unknown. A query with no data that is fetched again reports pending, not
+  // error, so on each 30 second poll of a failure the line would blink out. It is kept for the
+  // length of that request if it was on screen for this tenant when the request started, and
+  // goes when a summary arrives or the tenant changes. A first load, a new tenant and a return to
+  // a cached error never had it on screen, so they show nothing until core has answered.
   const tenantKey = slug ?? '';
   const [unknownFor, setUnknownFor] = useState<string | null>(null);
-  const failed = !overview.summary && (overview.unavailable || overview.isError);
-  const showUnknown = failed && (!overview.isFetching || unknownFor === tenantKey);
+  const showUnknown =
+    !overview.summary && (overview.unavailable || overview.isError || (overview.isFetching && unknownFor === tenantKey));
   if ((showUnknown ? tenantKey : null) !== unknownFor) setUnknownFor(showUnknown ? tenantKey : null);
   const verdict = overview.summary
     ? verdictFromCore(overview.summary, needs.rows.length)

@@ -82,27 +82,40 @@ describe('when core does not give a usable summary', () => {
 });
 
 describe('a request in flight and a change of tenant', () => {
-  it('reports the fetch of an errored query that has no summary', async () => {
+  it('reports a fetch of an errored query as pending, not error, and then as error or answered', async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const keep = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+    let fail: (reason: unknown) => void = () => {};
     let answer: (value: unknown) => void = () => {};
     vi.mocked(api.get)
       .mockRejectedValueOnce(new Error('Network Error'))
+      .mockReturnValueOnce(new Promise((_, reject) => (fail = reject)))
       .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
     const { result } = renderHook(() => useOverviewSummary(), { wrapper: keep });
     await waitFor(() => expect(result.current.isError).toBe(true));
-    expect(result.current.isFetching).toBe(false);
+    expect(result.current).toMatchObject({ isFetching: false, isLoading: false, unavailable: false });
+    expect(result.current.summary).toBeUndefined();
+
+    // A poll: the library clears the error when a fetch starts on a query with no data.
+    act(() => {
+      void client.invalidateQueries({ queryKey: ['overview-summary'] });
+    });
+    await waitFor(() => expect(result.current.isFetching).toBe(true));
+    expect(result.current).toMatchObject({ isError: false, isLoading: true, unavailable: false });
+    expect(result.current.summary).toBeUndefined();
+
+    await act(async () => fail(new Error('Network Error')));
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(result.current).toMatchObject({ isFetching: false, isLoading: false });
 
     act(() => {
       void client.invalidateQueries({ queryKey: ['overview-summary'] });
     });
     await waitFor(() => expect(result.current.isFetching).toBe(true));
-    expect(result.current.isError).toBe(true);
-    expect(result.current.summary).toBeUndefined();
-
+    expect(result.current.isError).toBe(false);
     await act(async () => answer({ data: { verdict: 'ok', headline: 'All systems normal', needsYou: [] } }));
     await waitFor(() => expect(result.current.summary).toBeDefined());
-    expect(result.current.isFetching).toBe(false);
+    expect(result.current).toMatchObject({ isFetching: false, isError: false, isLoading: false });
   });
 
   it('shows no summary, and loading, for a tenant that has not answered', async () => {

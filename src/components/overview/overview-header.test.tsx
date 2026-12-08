@@ -137,53 +137,69 @@ describe('the Overview verdict when the API does not answer', () => {
         expect(screen.queryByText('Status unknown')).toBeNull();
     });
 
-    it('shows nothing while an errored query is read again with no answer yet', () => {
-        // Coming back to the Overview: the cached query still says error and has no data, and a
-        // fetch is in flight. Core may be about to answer, so the line waits.
-        overview = { unavailable: false, isLoading: false, isFetching: true, isError: true };
+    // What the hook reports for a query with no data while a request is in flight: pending, not
+    // error, because the library clears the error when a fetch starts.
+    const IN_FLIGHT = { unavailable: false, isLoading: true, isFetching: true, isError: false };
+    const FAILED = { unavailable: false, isLoading: false, isFetching: false, isError: true };
+    const ANSWER = {
+        summary: { verdict: 'ok', headline: 'All systems normal', health: { items: [] }, needsYou: [] },
+        unavailable: false,
+        isLoading: false,
+        isFetching: false,
+        isError: false,
+    };
+
+    it('shows nothing on a return to a cached error until the answer, then core\'s verdict', () => {
+        overview = IN_FLIGHT;
         const { rerender } = render(<OverviewHeader range={30} onRange={() => {}} />);
         expect(screen.getByRole('status')).toBeEmptyDOMElement();
 
-        overview = { unavailable: false, isLoading: false, isFetching: false, isError: true };
-        rerender(<OverviewHeader range={30} onRange={() => {}} />);
-        expectUnknown();
-    });
-
-    it('shows core\'s verdict, never unknown, when the read after an error is answered', () => {
-        overview = { unavailable: false, isLoading: false, isFetching: true, isError: true };
-        const { rerender } = render(<OverviewHeader range={30} onRange={() => {}} />);
-        overview = { summary: { verdict: 'ok', headline: 'All systems normal', health: { items: [] }, needsYou: [] }, unavailable: false, isLoading: false, isFetching: false, isError: false };
+        overview = ANSWER;
         rerender(<OverviewHeader range={30} onRange={() => {}} />);
         expect(screen.getByRole('status')).toHaveTextContent('Your site is up and nothing is waiting on you.');
         expect(screen.queryByText('Status unknown')).toBeNull();
     });
 
-    it('stays unknown through the poll of an error it already showed', () => {
-        overview = { unavailable: false, isLoading: false, isFetching: false, isError: true };
+    it('shows unknown once the first request has failed', () => {
+        overview = IN_FLIGHT;
+        const { rerender } = render(<OverviewHeader range={30} onRange={() => {}} />);
+        overview = FAILED;
+        rerender(<OverviewHeader range={30} onRange={() => {}} />);
+        expectUnknown();
+    });
+
+    it('keeps unknown, with no blink, while the poll of a failure is in flight', () => {
+        overview = FAILED;
         const { rerender } = render(<OverviewHeader range={30} onRange={() => {}} />);
         expectUnknown();
 
-        overview = { unavailable: false, isLoading: false, isFetching: true, isError: true };
+        overview = IN_FLIGHT;
         rerender(<OverviewHeader range={30} onRange={() => {}} />);
         expectUnknown();
 
-        // The poll is answered: the verdict replaces unknown, and a later poll that fails again
-        // goes through nothing first, since unknown was cleared by the answer.
-        overview = { summary: { verdict: 'warn', headline: '1 warning', health: { items: [] }, needsYou: [] }, unavailable: false, isLoading: false, isFetching: false, isError: false };
+        overview = FAILED;
+        rerender(<OverviewHeader range={30} onRange={() => {}} />);
+        expectUnknown();
+    });
+
+    it('replaces unknown with core\'s verdict when the poll is answered, and does not hold it after', () => {
+        overview = FAILED;
+        const { rerender } = render(<OverviewHeader range={30} onRange={() => {}} />);
+        overview = IN_FLIGHT;
+        rerender(<OverviewHeader range={30} onRange={() => {}} />);
+        overview = { ...ANSWER, summary: { verdict: 'warn', headline: '1 warning', health: { items: [] }, needsYou: [] } };
         rerender(<OverviewHeader range={30} onRange={() => {}} />);
         expect(screen.getByRole('status')).toHaveTextContent('1 warning. Nothing is waiting on you.');
-        overview = { unavailable: false, isLoading: false, isFetching: true, isError: true };
-        rerender(<OverviewHeader range={30} onRange={() => {}} />);
-        expect(screen.getByRole('status')).toBeEmptyDOMElement();
+        expect(screen.queryByText('Status unknown')).toBeNull();
     });
 
     it('does not carry unknown from one tenant to the next', () => {
-        overview = { unavailable: false, isLoading: false, isFetching: false, isError: true };
+        overview = FAILED;
         const { rerender } = render(<OverviewHeader range={30} onRange={() => {}} />);
         expectUnknown();
 
         tenantSlug = 'other';
-        overview = { unavailable: false, isLoading: false, isFetching: true, isError: true };
+        overview = IN_FLIGHT;
         rerender(<OverviewHeader range={30} onRange={() => {}} />);
         expect(screen.getByRole('status')).toBeEmptyDOMElement();
     });
