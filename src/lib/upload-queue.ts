@@ -25,7 +25,12 @@ export interface UploadRequest {
     isPublic: boolean;
 }
 
-export type SendUpload = (request: UploadRequest, onProgress: (progress: number) => void) => Promise<unknown>;
+export type SendUpload = (
+    request: UploadRequest,
+    onProgress: (progress: number) => void,
+    /** Aborted when the queue is reset, so a send that can stop does. */
+    signal: AbortSignal,
+) => Promise<unknown>;
 
 /**
  * Two at a time. A browser will open six connections to the same origin, and a batch of large
@@ -36,13 +41,25 @@ export const MAX_CONCURRENT_UPLOADS = 2;
 export class UploadQueue {
     private jobs: UploadJob[] = [];
     private requests = new Map<string, UploadRequest>();
+    /** Who the console was signed in as when each job was queued, compared again before it is sent. */
+    private scopes = new Map<string, string | null>();
+    private controllers = new Map<string, AbortController>();
     private listeners = new Set<() => void>();
     private running = 0;
     private counter = 0;
 
     constructor(
         private readonly send: SendUpload,
-        private readonly options: { concurrency?: number; onUploaded?: (job: UploadJob) => void } = {},
+        private readonly options: {
+            concurrency?: number;
+            onUploaded?: (job: UploadJob) => void;
+            /**
+             * Names the session a job is queued under (tenant and person). A job whose session is not the
+             * current one when its turn comes is dropped, so a file is never sent with another
+             * tenant's or person's token.
+             */
+            scope?: () => string | null;
+        } = {},
     ) {}
 
     /** The current rows. A new array on every change, so `useSyncExternalStore` sees one. */
@@ -64,6 +81,7 @@ export class UploadQueue {
         const added = requests.map((request) => {
             const id = `u${++this.counter}`;
             this.requests.set(id, request);
+            this.scopes.set(id, this.options.scope?.() ?? null);
             return {
                 id,
                 fileName: request.file.name,
@@ -92,15 +110,32 @@ export class UploadQueue {
         const job = this.jobs.find((candidate) => candidate.id === id);
         if (!job || job.status === 'uploading' || job.status === 'queued') return;
         this.requests.delete(id);
+        this.scopes.delete(id);
         this.jobs = this.jobs.filter((candidate) => candidate.id !== id);
         this.changed();
     }
 
     clearFinished(): void {
         for (const job of this.jobs) {
-            if (job.status === 'done' || job.status === 'failed') this.requests.delete(job.id);
+            if (job.status === 'done' || job.status === 'failed') {
+                this.requests.delete(job.id);
+                this.scopes.delete(job.id);
+            }
         }
         this.jobs = this.jobs.filter((job) => job.status === 'queued' || job.status === 'uploading');
+        this.changed();
+    }
+
+    /**
+     * Empties the tray: queued files are dropped, uploads in flight are aborted and every row goes.
+     * Run on a tenant switch and on sign-out, when nothing queued belongs to the session that follows.
+     */
+    reset(): void {
+        for (const controller of this.controllers.values()) controller.abort();
+        this.controllers.clear();
+        this.requests.clear();
+        this.scopes.clear();
+        this.jobs = [];
         this.changed();
     }
 
@@ -116,15 +151,26 @@ export class UploadQueue {
     private start(id: string): void {
         const request = this.requests.get(id);
         if (!request) return;
+        if (this.options.scope && this.scopes.get(id) !== this.options.scope()) {
+            this.dismissUnsent(id);
+            return;
+        }
         this.running += 1;
         this.update(id, { status: 'uploading', progress: 0, error: null });
+        const controller = new AbortController();
+        this.controllers.set(id, controller);
 
-        this.send(request, (progress) => {
-            const job = this.jobs.find((candidate) => candidate.id === id);
-            if (job?.status !== 'uploading') return;
-            this.update(id, { progress: Math.min(1, Math.max(0, progress)) });
-        }).then(
+        this.send(
+            request,
+            (progress) => {
+                const job = this.jobs.find((candidate) => candidate.id === id);
+                if (job?.status !== 'uploading') return;
+                this.update(id, { progress: Math.min(1, Math.max(0, progress)) });
+            },
+            controller.signal,
+        ).then(
             () => {
+                this.controllers.delete(id);
                 this.update(id, { status: 'done', progress: 1 });
                 this.requests.delete(id);
                 const done = this.jobs.find((candidate) => candidate.id === id);
@@ -132,6 +178,7 @@ export class UploadQueue {
                 this.finish();
             },
             (error: unknown) => {
+                this.controllers.delete(id);
                 this.update(id, {
                     status: 'failed',
                     error: error instanceof Error ? error.message : 'The upload failed.',
@@ -139,6 +186,14 @@ export class UploadQueue {
                 this.finish();
             },
         );
+    }
+
+    /** Removes a job that was never sent. */
+    private dismissUnsent(id: string): void {
+        this.requests.delete(id);
+        this.scopes.delete(id);
+        this.jobs = this.jobs.filter((job) => job.id !== id);
+        this.changed();
     }
 
     private finish(): void {

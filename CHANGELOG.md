@@ -27,6 +27,9 @@ moved. Which API a console works against is stated per release instead.
 
 - Switching tenant empties everything the console had cached for the tenant you left, except your list of tenants, the module list and the reachability check, which belong to the person or the deployment. Before, the Requests list and the connector picker kept showing the previous tenant's rows until the new answer arrived, and for as long as it took to fail. What is on screen is read again once the new tenant has taken over, an answer still on its way for the old tenant is dropped when it lands, and a module list that cannot be read again in the new tenant is treated as unreadable rather than kept.
 - A session refresh that started before a tenant switch no longer writes the old tenant's token back when it finishes, and a refusal of it no longer signs the tab out of the tenant it moved to.
+- A save that finishes after a tenant switch, a sign-out or another person's session arriving no longer writes its answer into the cache. The saved query and its preview rows, a content type's lifecycle, the tenant mail sender and the tenant site mode were written under keys that do not name the tenant, so a late answer could show one tenant's record in the next. A save that finishes with the same tenant and person still writes as before.
+- Files waiting in the upload tray are dropped when you switch tenant, sign out or another person's session arrives, and an upload in flight is stopped, so a file queued in one tenant is never sent with the token of the next. Each file also remembers the tenant and person it was queued under and is not sent under any other.
+- When a session refresh returns a different person's session (another tab signed in as someone else), the console empties its cache the way sign-out does, and a request that was made as the first person is not sent again as the second.
 
 ## [1.16.0] - 2026-12-05
 

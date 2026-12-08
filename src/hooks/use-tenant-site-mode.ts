@@ -5,6 +5,7 @@ import { api, isConflict, isForbidden, isNotFound, type Paginated } from '@/lib/
 import { siteWriteRequest } from '@/hooks/use-site';
 import { SITE_MODE_FIELD } from '@/lib/site-mode';
 import { SITE_TYPE } from '@/lib/site-settings';
+import { sessionBound } from '@/lib/session-bound';
 import type { ContentDetail, ContentDetailRead, ContentListItem } from '@/types/content';
 import type { ContentTypeDefinition } from '@/types/schema';
 
@@ -97,6 +98,12 @@ export function useTenantSiteEntry(handle: string, enabled = true): TenantSiteSt
     return { kind: 'entry', schema, entry: detail.data, stored: list.data.totalItems };
 }
 
+interface SaveSiteModeInput {
+    handle: string;
+    entry: ContentDetailRead;
+    mode: string;
+}
+
 /**
  * Writes one tenant's site mode to that tenant's site entry, the way the Site screen writes it: the
  * stored document with the mode laid over it, the entry's status kept, `If-Match` from the read. One
@@ -105,7 +112,7 @@ export function useTenantSiteEntry(handle: string, enabled = true): TenantSiteSt
 export function useSaveTenantSiteMode() {
     const queryClient = useQueryClient();
     return useMutation({
-        mutationFn: async ({ entry, mode }: { handle: string; entry: ContentDetailRead; mode: string }) => {
+        mutationFn: async ({ entry, mode }: SaveSiteModeInput) => {
             const request = siteWriteRequest({ entry, changes: { [SITE_MODE_FIELD]: mode } });
             const { data } = await api.put<{ id: string; version: number }>(
                 request.url,
@@ -118,7 +125,7 @@ export function useSaveTenantSiteMode() {
             // A refused write means the entry moved on. Read it again so the next save is written against it.
             if (isConflict(error)) void queryClient.invalidateQueries({ queryKey: siteKey(handle) });
         },
-        onSuccess: (written, { handle, entry, mode }) => {
+        ...sessionBound((written: { id: string; version: number } | undefined, { handle, entry, mode }: SaveSiteModeInput) => {
             // What was written is what the rail shows now. The entry is read again for its new ETag.
             queryClient.setQueryData<ContentDetailRead>(entryKey(handle, entry.id), {
                 ...entry,
@@ -130,6 +137,6 @@ export function useSaveTenantSiteMode() {
             void queryClient.invalidateQueries({ queryKey: ['tenants'], exact: true });
             // The entry is the session tenant's, which is the one the Site screen holds.
             void queryClient.invalidateQueries({ queryKey: ['contents'] });
-        },
+        }),
     });
 }

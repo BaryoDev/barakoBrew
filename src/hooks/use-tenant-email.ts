@@ -4,6 +4,7 @@ import axios from 'axios';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, apiErrorList, apiErrorMessage, isForbidden, isNotFound } from '@/lib/api';
 import { saysDefaultTenant } from '@/lib/tenant-email';
+import { sessionBound } from '@/lib/session-bound';
 
 /**
  * What `/api/tenant-settings/email` says about the signed-in tenant's mail sender. There is no field
@@ -70,10 +71,10 @@ export function useSaveTenantEmail() {
     return useMutation({
         mutationFn: async ({ fromAddress }: { handle: string; fromAddress: string }) =>
             (await api.put<TenantEmailSettings>('/api/tenant-settings/email', { fromAddress })).data,
-        onSuccess: (settings, { handle }) => {
+        ...sessionBound((settings: TenantEmailSettings, { handle }: { handle: string }) => {
             // The answer is the whole sender as stored, so it replaces what the rail read.
             const next: TenantEmailState = { kind: 'ready', settings };
             queryClient.setQueryData(tenantEmailKey(handle), next);
-        },
+        }),
     });
 }
