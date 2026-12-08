@@ -14,6 +14,7 @@ vi.mock('next/navigation', () => ({
 }));
 
 const { api } = await import('@/lib/api');
+import { runWindowBody } from '@/test/run-window-fixture';
 const { default: DashboardPage } = await import('./page');
 
 const fail = (status: number) =>
@@ -42,12 +43,19 @@ interface Answers {
     activity?: unknown[] | 'forbidden';
     /** Entries of GET /api/modules. Left out, the list is empty. */
     modules?: unknown[];
+    /** The body of GET /api/overview. Left out, it is a 404: a core without the route, which the fallbacks serve. */
+    overview?: Record<string, unknown>;
 }
 
 function renderOverview(answers: Answers = {}) {
     const { published = 42, drafts = 5, runs = 318, failed = 2, version = '4.9.1', contract = 7, health, workflowHealth, analytics, workflows } = answers;
     vi.mocked(api.get).mockImplementation(async (url: string, config?: { params?: unknown }) => {
         const status = (config?.params as { status?: unknown } | undefined)?.status;
+        const series = (config?.params as { series?: unknown } | undefined)?.series;
+        if (url === '/api/overview') {
+            if (!answers.overview) throw fail(404);
+            return { data: answers.overview };
+        }
         if (url === '/api/activity') {
             if (answers.activity === 'forbidden') throw fail(403);
             if (!answers.activity) throw fail(404);
@@ -101,6 +109,8 @@ function renderOverview(answers: Answers = {}) {
         if (url === '/api/analytics/websites' && analytics === 'absent') throw fail(404);
         if (url === '/api/workflow-runs') {
             if (answers.runList === 'fail') throw fail(500);
+            // The read with a window: the Workflow runs and Failures cards. Runs, of which some failed.
+            if (series) return { data: runWindowBody({ current: { Succeeded: runs - failed, Failed: failed } }, 30, Date.now()) };
             if (status === 'PartiallyFailed') return page([], 0);
             return page([], status === 'Failed' ? failed : runs);
         }
@@ -129,6 +139,42 @@ beforeEach(() => {
 });
 
 describe('the Overview', () => {
+    it('draws Workflow runs and Failures from the run counts of the range, and Published and Drafts from their lists', async () => {
+        renderOverview({ published: 42, drafts: 5, runs: 318, failed: 2 });
+        expect(await within(await card('Published')).findByText('42')).toBeInTheDocument();
+        expect(await within(await card('Drafts')).findByText('5')).toBeInTheDocument();
+        expect(await within(await card('Workflow runs')).findByTestId('stat-value')).toHaveTextContent('318');
+        expect(await within(await card('Failures')).findByTestId('stat-value')).toHaveTextContent('2');
+    });
+
+    it('draws the same cards when the API also answers GET /api/overview, which the cards do not read', async () => {
+        renderOverview({
+            runs: 318,
+            failed: 2,
+            overview: {
+                verdict: 'warn',
+                headline: '1 warning',
+                counts: { failedRuns: { current: 9, prior: 1 } },
+                workflows: { runs24h: 7, successRate: 0.5, verdict: 'warn', summary: '' },
+                health: { verdict: 'ok', items: [] },
+                needsYou: [
+                    { id: 'workflows.failing', severity: 'warn', text: 'Runs are failing.', ref: { kind: 'workflowRuns' }, resolvable: false },
+                ],
+            },
+        });
+        const needs = (await screen.findByText('Needs you', { selector: 'h2' })).closest('section') as HTMLElement;
+        expect(await within(needs).findByText('Runs are failing.')).toBeInTheDocument();
+        expect(await within(await card('Workflow runs')).findByTestId('stat-value')).toHaveTextContent('318');
+        expect(await within(await card('Failures')).findByTestId('stat-value')).toHaveTextContent('2');
+    });
+
+    it('says Unknown on the two run cards when the run counts fail, and keeps the other two', async () => {
+        renderOverview({ runList: 'fail', published: 31 });
+        expect(await within(await card('Workflow runs')).findByText('Unknown')).toBeInTheDocument();
+        expect(await within(await card('Failures')).findByText('Unknown')).toBeInTheDocument();
+        expect(await within(await card('Published')).findByText('31')).toBeInTheDocument();
+    });
+
     it('draws a card an enabled module declares', async () => {
         renderOverview({
             modules: [

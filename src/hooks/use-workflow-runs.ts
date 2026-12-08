@@ -220,7 +220,7 @@ export const workflowRunSchema = z.looseObject({
  * read the keys that way. A key that arrives in another case is read as the status it spells, so a
  * serializer that changed the case of dictionary keys would not zero every chip.
  */
-function canonicalCounts(counts: Record<string, number>): Record<string, number> {
+export function canonicalCounts(counts: Record<string, number>): Record<string, number> {
   const out: Record<string, number> = {};
   for (const [key, value] of Object.entries(counts)) {
     const known = RUN_STATUSES.find((status) => status.toLowerCase() === key.toLowerCase());

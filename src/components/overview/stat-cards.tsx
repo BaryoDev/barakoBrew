@@ -4,8 +4,8 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { Skeleton } from '@/components/ui/skeleton';
 import { IconArrowRight } from '@/components/icons';
-import { useEntrySample, useRunSample } from '@/hooks/use-overview';
-import { useOverviewCounts } from '@/hooks/use-overview-counts';
+import { useEntrySample, useRunTotal } from '@/hooks/use-overview';
+import { useRunWindow, type RunMetric } from '@/hooks/use-run-window';
 import { changeBetween, changeOver, sparkBars, type Change, type Range, type Sample } from '@/lib/overview';
 import { cn } from '@/lib/utils';
 
@@ -25,7 +25,7 @@ export interface StatCardProps {
   tone?: StatTone;
   /** Where the number comes from, short, shown on the card. */
   source: string;
-  /** The same in a sentence, for the tooltip and the accessible name. */
+  /** The same in a sentence, for the tooltip. */
   sourceNote: string;
 }
 
@@ -56,11 +56,14 @@ function Spark({ bars, tone }: { bars: readonly number[]; tone: StatTone }) {
 }
 
 export function StatCard({ label, href, state, value, bars, change, caption, tone = 'normal', source, sourceNote }: StatCardProps) {
-  // A caption and a change read together ("2 for you, 1 fewer"), and either one alone as itself.
-  const captionText = [caption, change?.text].filter(Boolean).join(', ') || undefined;
+  // A caption and a change read together ("5 in 30 days, 2 more"), and either one alone as itself.
+  const changeText = caption && change ? change.text.charAt(0).toLowerCase() + change.text.slice(1) : change?.text;
+  const captionText = [caption, changeText].filter(Boolean).join(', ') || undefined;
   const shown =
     state === 'loading' ? 'loading' : state === 'error' ? 'could not load' : state === 'unknown' ? 'unknown' : String(value);
-  const name = [label, shown, state === 'ready' ? captionText : undefined, sourceNote].filter(Boolean).join('. ');
+  // The source sentence is the tooltip, which a screen reader reads as the description, so the name
+  // carries only the short source that is on the card.
+  const name = [label, shown, state === 'ready' ? captionText : undefined, source].filter(Boolean).join('. ');
   const captionClass =
     tone === 'alert'
       ? 'text-destructive'
@@ -122,34 +125,36 @@ function fromSample(sample: Sample | undefined, range: Range, now: number) {
   return { bars: sparkBars(sample.rows, range, now), change: changeOver(sample, range, now) };
 }
 
-/** Failures read a count against the one before it only where both windows hold the same kind of data. */
-const NO_DELTA_RANGE: Range = 90;
+/** The Workflow runs caption. `partial` says part of the window was removed by retention. */
+function runsCaption(metric: RunMetric | undefined, range: Range) {
+  return metric?.partial ? `Kept runs, last ${range} days` : `Last ${range} days`;
+}
 
 /**
  * Published and Drafts read the totals of their lists, with bars and a change drawn from the newest
- * page of each. Workflow runs and Failures read GET /api/overview, so each of those two is unknown
- * when that route is missing, refused, failing or older than the range, and the other cards go on
- * as they are. The summary sends no series, so those two draw no bars.
+ * page of each. Workflow runs and Failures read the run counts of the range from one request to
+ * GET /api/workflow-runs, with the bars from its series and the change against the window before it.
+ * Each of those two is unknown when that read is missing, refused, failing or from a core that
+ * does not count a window, and the other cards go on as they are.
  *
- * Failures sets the range's count against the window of the same length before it, which core
- * counts. At 90 days that earlier window is older than the 90 days core keeps failed runs for, so
- * it reads short and no change is drawn.
+ * Core removes old runs, so a count can be of the runs kept: the caption says so, and no change is
+ * drawn against a window that was not fully kept.
  */
 export function StatCards({ range, now: fixedNow }: { range: Range; now?: number }) {
   const [mounted] = useState(() => Date.now());
   const now = fixedNow ?? mounted;
   const published = useEntrySample('Published');
   const drafts = useEntrySample('Draft');
-  const counts = useOverviewCounts(range);
-  // Only to pick which status the Failures card opens. The number on the card is the summary's.
-  const failedRuns = useRunSample('Failed');
-  const partialRuns = useRunSample('PartiallyFailed');
+  const counts = useRunWindow(range);
+  // Only to pick which status the Failures card opens. The number on the card is the window's.
+  const failedRuns = useRunTotal('Failed');
+  const partialRuns = useRunTotal('PartiallyFailed');
 
   const stateOf = (q: { isError: boolean; data: Sample | undefined }) =>
     q.isError ? 'error' : q.data ? 'ready' : 'loading';
-  // A number the summary did not give is unknown whatever the reason: route, permission, older API.
-  const summaryState = (value: unknown) =>
-    counts.isError || counts.data?.available === false || (counts.data && value == null)
+  // A number the window did not give is unknown whatever the reason: route, permission, older core.
+  const windowState = (metric: RunMetric | null | undefined) =>
+    counts.isError || counts.data?.available === false || (counts.data && !metric)
       ? 'unknown'
       : counts.data
         ? 'ready'
@@ -157,11 +162,12 @@ export function StatCards({ range, now: fixedNow }: { range: Range; now?: number
 
   const pub = fromSample(published.data, range, now);
   const dra = fromSample(drafts.data, range, now);
-  const summary = counts.data?.available ? counts.data : undefined;
-  const failures = summary?.failedRuns ?? null;
+  const counted = counts.data?.available ? counts.data : undefined;
+  const runs = counted?.runs ?? undefined;
+  const failures = counted?.failed ?? undefined;
   const failed = failures?.current ?? 0;
-  const failureChange =
-    failures && failures.prior != null && range !== NO_DELTA_RANGE ? changeBetween(failures.current, failures.prior) : null;
+  const change = (m: RunMetric | undefined) => (m && m.previous != null ? changeBetween(m.current, m.previous) : null);
+  const failedWords = `${failed > 0 ? failed : 'None'}${failures?.partial ? ' kept' : ''} in ${range} days`;
 
   return (
     <div className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-3">
@@ -189,26 +195,28 @@ export function StatCards({ range, now: fixedNow }: { range: Range; now?: number
         label="Workflow runs"
         // No status in the link: the canvas opens the list on every status.
         href="/workflow-runs"
-        state={summaryState(summary?.runs24h)}
-        value={summary?.runs24h ?? undefined}
-        // The summary counts runs for the last 24 hours only, so the card says so beside a longer range.
-        caption="Last 24 hours"
-        source="Overview summary"
-        sourceNote="From the overview summary: runs in the last 24 hours, whatever the range."
+        state={windowState(runs)}
+        value={runs?.current}
+        bars={runs?.bars}
+        change={change(runs)}
+        caption={runsCaption(runs, range)}
+        source="Run counts"
+        sourceNote={`From the run counts for the last ${range} days: every run created in that time, whatever its status.`}
       />
       <StatCard
         label="Failures"
         // The count adds Failed and Partly failed, and the runs page filters one status, so the card
         // opens the larger of the two (Failed on a tie) and never lands on an empty list when the
-        // other one has runs. The canvas opens Partly failed.
+        // other one has runs. The canvas opens Partly failed. The list is every run, not the window.
         href={`/workflow-runs?status=${(failedRuns.data?.totalItems ?? 0) >= (partialRuns.data?.totalItems ?? 0) ? 'Failed' : 'PartiallyFailed'}`}
-        state={summaryState(failures)}
+        state={windowState(failures)}
         value={failures?.current}
-        change={failureChange}
-        caption={failed > 0 ? `${failed} for you` : 'None'}
+        bars={failures?.bars}
+        change={change(failures)}
+        caption={failedWords}
         tone={failed > 0 ? 'alert' : 'normal'}
-        source="Overview summary"
-        sourceNote={`From the overview summary: failed and partly failed runs in the last ${range} days.`}
+        source="Run counts"
+        sourceNote={`From the run counts for the last ${range} days: Failed plus Partly failed runs created in that time.`}
       />
     </div>
   );

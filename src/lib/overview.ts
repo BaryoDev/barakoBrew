@@ -110,6 +110,30 @@ export function changeBetween(current: number, previous: number): Change {
     : { text: `−${Math.abs(percent)}% vs prior`, direction: 'down' };
 }
 
+/**
+ * Whether no run created from `since` on has been removed by the retention sweep. `retainedFrom` is
+ * the time core sends for a kind of run: what finished before it is gone, and null means nothing is
+ * removed. A time that cannot be read counts as not kept.
+ */
+export function keptSince(retainedFrom: string | null | undefined, since: number): boolean {
+  if (retainedFrom == null) return true;
+  const at = Date.parse(retainedFrom);
+  return Number.isFinite(at) && at <= since;
+}
+
+/**
+ * Core's buckets as at most `bars` sparkline bars, oldest first. Fewer buckets than bars draw one
+ * bar each. More are summed in runs of neighbours, so a 30 or 90 day series fits the card.
+ */
+export function binBuckets(buckets: readonly number[], bars = SPARK_BARS): number[] {
+  if (buckets.length <= bars) return [...buckets];
+  return Array.from({ length: bars }, (_, i) => {
+    const from = Math.floor((i * buckets.length) / bars);
+    const to = Math.floor(((i + 1) * buckets.length) / bars);
+    return buckets.slice(from, to).reduce((sum, n) => sum + n, 0);
+  });
+}
+
 export type Tone = 'ok' | 'warn' | 'bad';
 
 export interface Verdict {

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { changeOver, durationMs, firstName, greeting, runnerState, sparkBars, systemVerdict, todayLabel } from './overview';
+import { binBuckets, changeBetween, changeOver, durationMs, keptSince, firstName, greeting, runnerState, sparkBars, systemVerdict, todayLabel } from './overview';
 
 const NOW = Date.parse('2026-10-21T12:00:00Z');
 const daysAgo = (d: number) => ({ createdAt: new Date(NOW - d * 86_400_000).toISOString() });
@@ -107,5 +107,56 @@ describe('runnerState', () => {
     it('is idle otherwise', () => {
         expect(runnerState([{ status: 'Failed' }, {}])).toBe('idle');
         expect(runnerState([])).toBe('idle');
+    });
+});
+
+describe('changeBetween', () => {
+    it('words two counts of windows of the same length', () => {
+        expect(changeBetween(4, 4)).toEqual({ text: 'No change', direction: 'flat' });
+        expect(changeBetween(5, 0)).toEqual({ text: '5 new', direction: 'up' });
+        expect(changeBetween(5, 2)).toEqual({ text: '3 more', direction: 'up' });
+        expect(changeBetween(1, 4)).toEqual({ text: '3 fewer', direction: 'down' });
+        expect(changeBetween(30, 20)).toEqual({ text: '+50% vs prior', direction: 'up' });
+    });
+});
+
+describe('keptSince', () => {
+    const at = Date.parse('2026-10-21T12:00:00Z');
+
+    it('keeps everything when nothing is removed', () => {
+        expect(keptSince(null, at)).toBe(true);
+        expect(keptSince(undefined, at)).toBe(true);
+    });
+
+    it('keeps a time that the sweep starts at or before', () => {
+        expect(keptSince('2026-10-21T12:00:00Z', at)).toBe(true);
+        expect(keptSince('2026-10-01T00:00:00Z', at)).toBe(true);
+    });
+
+    it('does not keep a time before where the sweep starts, nor one it cannot read', () => {
+        expect(keptSince('2026-10-21T12:00:01Z', at)).toBe(false);
+        expect(keptSince('soon', at)).toBe(false);
+    });
+});
+
+describe('binBuckets', () => {
+    it('draws one bar for each bucket up to twelve', () => {
+        expect(binBuckets([1, 2, 3])).toEqual([1, 2, 3]);
+        expect(binBuckets(Array.from({ length: 12 }, (_, i) => i))).toHaveLength(12);
+    });
+
+    it('sums neighbours into twelve and keeps every run', () => {
+        const buckets = Array.from({ length: 30 }, (_, i) => i + 1);
+        const bars = binBuckets(buckets);
+        expect(bars).toHaveLength(12);
+        expect(bars.reduce((a, b) => a + b, 0)).toBe(465);
+        expect(bars.slice(0, 2)).toEqual([3, 12]);
+        expect(binBuckets(Array.from({ length: 90 }, () => 1))).toHaveLength(12);
+    });
+
+    it('keeps the order, oldest first', () => {
+        const bars = binBuckets([...Array.from({ length: 29 }, () => 0), 6]);
+        expect(bars.slice(0, -1).every((n) => n === 0)).toBe(true);
+        expect(bars.at(-1)).toBe(6);
     });
 });

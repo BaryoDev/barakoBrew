@@ -26,8 +26,9 @@ const needsItem = z.looseObject({
 
 /**
  * GET /api/overview. The verdict, the headline, the health strip and the Needs you list are the
- * server's, so every client agrees. This read takes no range, so its counts are the 24 hour ones and
- * nothing here reads them. The stat cards read the counts for their range in `useOverviewCounts`.
+ * server's, so every client agrees. This read sends no range, so its counts are the 24 hour ones and
+ * nothing here reads them. The Workflow runs and Failures cards read the run counts for their range
+ * from GET /api/workflow-runs (`useRunWindow`).
  */
 export const overviewSchema = z.looseObject({
   verdict: severity,

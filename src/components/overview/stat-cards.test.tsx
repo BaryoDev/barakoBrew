@@ -1,19 +1,15 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, within, fireEvent } from '@testing-library/react';
+import { render, screen, within, fireEvent, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState } from 'react';
+import { daysBefore, runWindowBody, type RunsAnswer } from '@/test/run-window-fixture';
 
 vi.mock('@/lib/api', async () => {
     const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api');
     return { ...actual, api: { get: vi.fn() } };
 });
 
-// The cards never raise a toast. A spy on the module the app's toasts come from says so.
-const toast = vi.hoisted(() => Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() }));
-vi.mock('sonner', () => ({ toast }));
-
 const { api } = await import('@/lib/api');
-const { __resetContractForTests, recordContractVersion } = await import('@/lib/api-contract');
 const { StatCards } = await import('./stat-cards');
 const { RangeSwitch } = await import('./overview-header');
 import type { Range } from '@/lib/overview';
@@ -23,67 +19,53 @@ const daysAgo = (d: number) => ({ createdAt: new Date(NOW - d * 86_400_000).toIS
 const fail = (status: number) =>
     Object.assign(new Error(`Request failed with status code ${status}`), { isAxiosError: true, response: { status } });
 
-/** The two numbers the summary gives the cards. `null` is a part core left out for this caller. */
-interface Summary {
-    failed: { current: number; prior?: number | null } | null;
-    runs24h: number | null;
-}
+type RunsOf = RunsAnswer | number | Promise<RunsAnswer>;
 
 interface Lists {
     published: unknown[];
     drafts: unknown[];
-    runs: unknown[];
-    failed: unknown[];
-    partial?: unknown[];
-    totals?: { published?: number; drafts?: number; runs?: number; failed?: number; partial?: number };
+    /** The totals of the entry lists, and of the two run lists the Failures link is picked from. */
+    totals?: { published?: number; drafts?: number; failed?: number; partial?: number };
     failing?: 'published';
     /**
-     * What GET /api/overview answers for a range key (7d, 30d, 90d): a summary, or an HTTP status
-     * to fail with. Left out, it answers the numbers the lists hold.
+     * What GET /api/workflow-runs answers to the read with a window, for the range it asks for (7d,
+     * 30d or 90d): the counts, an HTTP status to fail with, or a promise to hold the answer back.
+     * Left out, no runs in the window.
      */
-    overview?: Summary | number | ((range: string | undefined) => Summary | number);
+    runs?: RunsOf | ((range: string) => RunsOf);
 }
 
-const summaryBody = (s: Summary) => ({
-    data: {
-        verdict: 'ok',
-        headline: 'All systems normal',
-        counts: { failedRuns: s.failed ? { prior: null, ...s.failed } : null },
-        workflows: s.runs24h == null ? null : { runs24h: s.runs24h, successRate: 1, verdict: 'ok', summary: '' },
-        needsYou: [],
-    },
-});
+/** The days a read asks for: its `range`, or 90 for a `from`. */
+const daysOf = (params: { range?: string }) => (params.range ? Number.parseInt(params.range, 10) : 90);
 
 function answer(l: Lists) {
     vi.mocked(api.get).mockImplementation(async (url: string, config?: { params?: unknown }) => {
-        const params = config?.params as { status?: unknown; range?: string } | undefined;
-        const status = params?.status;
+        const params = (config?.params ?? {}) as { status?: string; range?: string; series?: string };
         const pick = (items: unknown[], total?: number) => ({
             data: { items, totalItems: total ?? items.length, page: 1, pageSize: 100, totalPages: 1, hasNextPage: false, hasPreviousPage: false },
         });
-        if (url === '/api/overview') {
-            const said =
-                typeof l.overview === 'function'
-                    ? l.overview(params?.range)
-                    : (l.overview ?? { failed: { current: (l.totals?.failed ?? l.failed.length) + (l.totals?.partial ?? l.partial?.length ?? 0) }, runs24h: l.totals?.runs ?? l.runs.length });
-            if (typeof said === 'number') throw fail(said);
-            return summaryBody(said);
-        }
         if (url === '/api/contents') {
-            if (status === 'Published') {
+            if (params.status === 'Published') {
                 if (l.failing === 'published') throw new Error('boom');
                 return pick(l.published, l.totals?.published);
             }
             return pick(l.drafts, l.totals?.drafts);
         }
         if (url === '/api/workflow-runs') {
-            if (status === 'Failed') return pick(l.failed, l.totals?.failed);
-            if (status === 'PartiallyFailed') return pick(l.partial ?? [], l.totals?.partial);
-            return pick(l.runs, l.totals?.runs);
+            if (params.series) {
+                const said = await (typeof l.runs === 'function' ? l.runs(params.range ?? '90d') : (l.runs ?? { current: {} }));
+                if (typeof said === 'number') throw fail(said);
+                return { data: runWindowBody(said, daysOf(params), NOW) };
+            }
+            // A page of one row: only its total is read, to pick the Failures link.
+            if (params.status === 'Failed') return pick([], l.totals?.failed ?? 0);
+            if (params.status === 'PartiallyFailed') return pick([], l.totals?.partial ?? 0);
         }
         throw new Error(`unexpected ${url}`);
     });
 }
+
+const base = { published: [], drafts: [] };
 
 function renderCards(range: Range) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -95,59 +77,44 @@ function renderCards(range: Range) {
 }
 
 const card = async (label: string) => (await screen.findByText(label)).closest('a') as HTMLElement;
-const summaryCalls = () => vi.mocked(api.get).mock.calls.filter(([url]) => url === '/api/overview');
+const value = (c: HTMLElement) => within(c).findByTestId('stat-value');
+const windowCalls = () => vi.mocked(api.get).mock.calls.filter(([url, c]) => url === '/api/workflow-runs' && (c as { params: { series?: string } }).params.series);
 
 beforeEach(() => {
     vi.clearAllMocks();
-    __resetContractForTests();
 });
 
 describe('the stat cards', () => {
-    it('read Published and Drafts from the list totals, and the other two from the summary', async () => {
-        // The run lists hold other totals than the summary: a card that read them would show 999 and 77.
+    it('read Published and Drafts from the list totals, and Workflow runs and Failures from the run counts', async () => {
+        // The run lists hold other totals than the window: a card that read them would show 999 and 77.
         answer({
-            published: [daysAgo(1)],
-            drafts: [daysAgo(1)],
-            runs: [daysAgo(1)],
-            failed: [],
-            totals: { published: 42, drafts: 5, runs: 999, failed: 77 },
-            overview: { runs24h: 318, failed: { current: 6, prior: null } },
+            ...base,
+            totals: { published: 42, drafts: 5, failed: 77, partial: 999 },
+            runs: { current: { Pending: 1, Running: 1, Succeeded: 10, Failed: 2, PartiallyFailed: 1, Cancelled: 1 } },
         });
         renderCards(30);
         expect(await within(await card('Published')).findByText('42')).toBeInTheDocument();
         expect(await within(await card('Drafts')).findByText('5')).toBeInTheDocument();
-        expect(await within(await card('Workflow runs')).findByText('318')).toBeInTheDocument();
-        expect(await within(await card('Failures')).findByText('6', { selector: 'span.font-display' })).toBeInTheDocument();
-        expect(screen.queryByText('999')).not.toBeInTheDocument();
+        // Every status counts toward the total: 1 + 1 + 10 + 2 + 1 + 1.
+        expect(await value(await card('Workflow runs'))).toHaveTextContent('16');
+        // Failed plus Partly failed.
+        expect(await value(await card('Failures'))).toHaveTextContent('3');
         expect(screen.queryByText('77')).not.toBeInTheDocument();
+        expect(screen.queryByText('999')).not.toBeInTheDocument();
     });
 
-    it('ask for one bounded page of each list, and the summary once for the range', async () => {
-        answer({ published: [], drafts: [], runs: [], failed: [] });
+    it('ask for one row of each run list, and the run counts once for the range', async () => {
+        answer(base);
         renderCards(30);
-        await within(await card('Published')).findByText('0');
-        await within(await card('Workflow runs')).findByText('0');
+        await value(await card('Workflow runs'));
         const calls = vi.mocked(api.get).mock.calls;
-        // Entries Published and Draft, runs Failed and Partly failed (to pick the Failures target), the summary.
+        // Entries Published and Draft, runs Failed and Partly failed (to pick the Failures target), the window.
         expect(calls).toHaveLength(5);
-        expect(summaryCalls()).toHaveLength(1);
+        expect(windowCalls()).toHaveLength(1);
         for (const [url, config] of calls) {
-            if (url === '/api/overview') continue;
-            expect((config as { params: { pageSize: number } }).params.pageSize).toBe(100);
+            const { pageSize } = (config as { params: { pageSize: number } }).params;
+            expect(pageSize).toBe(url === '/api/workflow-runs' ? 1 : 100);
         }
-    });
-
-    it('mark Failures as needing attention only when there are failures', async () => {
-        answer({ published: [], drafts: [], runs: [], failed: [], overview: { runs24h: 0, failed: { current: 2 } } });
-        const first = renderCards(30);
-        const failures = await card('Failures');
-        expect(await within(failures).findByText('2 for you')).toBeInTheDocument();
-        first.unmount();
-
-        answer({ published: [], drafts: [], runs: [], failed: [] });
-        renderCards(30);
-        expect(await within(await card('Failures')).findByText('None')).toBeInTheDocument();
-        expect(screen.queryByText(/for you/)).not.toBeInTheDocument();
     });
 
     it('draw twelve bars and the change against the range before, as a sentence', async () => {
@@ -156,7 +123,7 @@ describe('the stat cards', () => {
             ...Array.from({ length: 18 }, (_, i) => daysAgo(1 + (i % 5))),
             ...Array.from({ length: 12 }, (_, i) => daysAgo(8 + (i % 5))),
         ];
-        answer({ published, drafts: [], runs: [], failed: [] });
+        answer({ published, drafts: [] });
         renderCards(7);
         const published_ = await card('Published');
         expect(await within(published_).findByText('+50% vs prior')).toBeInTheDocument();
@@ -166,14 +133,12 @@ describe('the stat cards', () => {
     it('tell a small change as a count', async () => {
         // 3 in the last 7 days, 6 in the 7 before.
         const drafts = [daysAgo(1), daysAgo(2), daysAgo(3), ...[8, 9, 10, 11, 12, 13].map(daysAgo)];
-        answer({ published: [], drafts, runs: [], failed: [] });
+        answer({ published: [], drafts });
         renderCards(7);
         expect(await within(await card('Drafts')).findByText('3 fewer')).toBeInTheDocument();
     });
 
     it('leave the change figure out when the sample cannot reach back two ranges', async () => {
-        // This stub answers every route with a list page, so the summary is a body the console cannot read.
-        vi.spyOn(console, 'error').mockImplementation(() => {});
         vi.mocked(api.get).mockImplementation(async (_url: string, config?: { params?: unknown }) => ({
             data: {
                 items: (config?.params as { status?: unknown } | undefined)?.status === 'Published' ? [daysAgo(1), daysAgo(2)] : [],
@@ -192,7 +157,7 @@ describe('the stat cards', () => {
     });
 
     it('show an error on the card that failed and leave the others alone', async () => {
-        answer({ published: [], drafts: [], runs: [daysAgo(1)], failed: [], failing: 'published', totals: { drafts: 7 } });
+        answer({ ...base, failing: 'published', totals: { drafts: 7 } });
         renderCards(30);
         expect(await within(await card('Published')).findByText('Could not load')).toBeInTheDocument();
         expect(await within(await card('Drafts')).findByText('7')).toBeInTheDocument();
@@ -225,7 +190,7 @@ describe('the range switch', () => {
 
     it('changes what the cards draw: the same rows land in different bars per range', async () => {
         // 10 days old: outside a 7 day range, inside 30.
-        answer({ published: [daysAgo(10)], drafts: [], runs: [], failed: [] });
+        answer({ published: [daysAgo(10)], drafts: [] });
         const { unmount } = renderCards(7);
         const heightsOf = async () =>
             Array.from((await within(await card("Published")).findByTestId("spark")).children).map(
@@ -242,59 +207,67 @@ describe('the range switch', () => {
 
 describe('the stat card targets', () => {
     it('open the filtered screen each one names', async () => {
-        answer({ published: [], drafts: [], runs: [], failed: [] });
+        answer(base);
         renderCards(30);
-        await within(await card('Published')).findByText('0');
+        await value(await card('Workflow runs'));
         expect(await card('Published')).toHaveAttribute('href', '/content?status=Published');
         expect(await card('Drafts')).toHaveAttribute('href', '/content?status=Draft');
         expect(await card('Workflow runs')).toHaveAttribute('href', '/workflow-runs');
         expect(await card('Failures')).toHaveAttribute('href', '/workflow-runs?status=Failed');
     });
 
-});
-
-describe('the Failures card target', () => {
-    it('opens Failed when Failed runs are the larger count', async () => {
-        answer({ published: [], drafts: [], runs: [], failed: [daysAgo(1)], partial: [], totals: { failed: 5 } });
+    it('keep their targets while the run counts are unknown', async () => {
+        answer({ ...base, runs: 500, totals: { failed: 1, partial: 4 } });
         renderCards(30);
-        await within(await card('Failures')).findByText('5');
-        expect(await card('Failures')).toHaveAttribute('href', '/workflow-runs?status=Failed');
+        await within(await card('Failures')).findByText('Unknown');
+        await waitFor(async () => expect(await card('Failures')).toHaveAttribute('href', '/workflow-runs?status=PartiallyFailed'));
+        expect(await card('Workflow runs')).toHaveAttribute('href', '/workflow-runs');
     });
 
-    it('opens Partly failed when that count is larger', async () => {
-        answer({ published: [], drafts: [], runs: [], failed: [daysAgo(1)], partial: [daysAgo(1), daysAgo(2), daysAgo(3)], totals: { failed: 1 } });
+    it('open Failed when Failed runs are the larger list', async () => {
+        answer({ ...base, totals: { failed: 5, partial: 1 } });
         renderCards(30);
-        await within(await card('Failures')).findByText('4');
-        expect(await card('Failures')).toHaveAttribute('href', '/workflow-runs?status=PartiallyFailed');
+        await value(await card('Failures'));
+        await waitFor(async () => expect(await card('Failures')).toHaveAttribute('href', '/workflow-runs?status=Failed'));
+    });
+
+    it('open Partly failed when that list is larger', async () => {
+        answer({ ...base, totals: { failed: 1, partial: 3 } });
+        renderCards(30);
+        await value(await card('Failures'));
+        await waitFor(async () => expect(await card('Failures')).toHaveAttribute('href', '/workflow-runs?status=PartiallyFailed'));
     });
 });
 
-describe('the Workflow runs and Failures cards from the summary', () => {
-    const summaryFor = (range: string | undefined) =>
+describe('the Workflow runs and Failures cards from the run counts', () => {
+    const byRange = (range: string): RunsAnswer =>
         ({
-            '7d': { runs24h: 31, failed: { current: 2, prior: 1 } },
-            '30d': { runs24h: 33, failed: { current: 5, prior: 3 } },
-            '90d': { runs24h: 35, failed: { current: 9, prior: 4 } },
-        })[range as '7d' | '30d' | '90d'] as Summary;
-
-    const failures = async () => within(await card('Failures'));
-    const runsCard = async () => within(await card('Workflow runs'));
+            '7d': { current: { Succeeded: 29, Failed: 2 }, previous: { Failed: 1 } },
+            '30d': { current: { Succeeded: 28, Failed: 4, PartiallyFailed: 1 }, previous: { Failed: 3 } },
+            '90d': { current: { Succeeded: 26, Failed: 9 }, previous: { Failed: 4 } },
+        })[range as '7d' | '30d' | '90d'];
 
     it('ask for the range the Overview shows, in the words core takes', async () => {
-        answer({ published: [], drafts: [], runs: [], failed: [], overview: summaryFor });
+        answer({ ...base, runs: byRange });
         const { unmount } = renderCards(7);
-        await (await failures()).findByText('2', { selector: 'span.font-display' });
-        expect(summaryCalls().map(([, c]) => (c as { params: unknown }).params)).toEqual([{ range: '7d' }]);
+        await value(await card('Failures'));
+        expect(windowCalls().map(([, c]) => (c as { params: unknown }).params)).toEqual([
+            { page: 1, pageSize: 1, series: 'day', range: '7d' },
+        ]);
         unmount();
         vi.clearAllMocks();
-        answer({ published: [], drafts: [], runs: [], failed: [], overview: summaryFor });
+        answer({ ...base, runs: byRange });
         renderCards(90);
-        await (await failures()).findByText('9', { selector: 'span.font-display' });
-        expect(summaryCalls().map(([, c]) => (c as { params: unknown }).params)).toEqual([{ range: '90d' }]);
+        await value(await card('Failures'));
+        const [params] = windowCalls().map(([, c]) => (c as { params: Record<string, unknown> }).params);
+        expect(params.range).toBeUndefined();
+        expect(typeof params.from).toBe('string');
     });
 
-    it('show the summary numbers, and read again with the new range when it changes', async () => {
-        answer({ published: [], drafts: [], runs: [], failed: [], overview: summaryFor });
+    it('show the numbers of the range, read again with the new range, and no old number while it loads', async () => {
+        let release: (a: RunsAnswer) => void = () => {};
+        const held = new Promise<RunsAnswer>((resolve) => (release = resolve));
+        answer({ ...base, runs: (range) => (range === '7d' ? held : byRange(range)) });
         function Harness() {
             const [range, setRange] = useState<Range>(30);
             const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
@@ -306,155 +279,233 @@ describe('the Workflow runs and Failures cards from the summary', () => {
             );
         }
         render(<Harness />);
-        expect(await (await failures()).findByText('5', { selector: 'span.font-display' })).toBeInTheDocument();
-        expect(await (await runsCard()).findByText('33')).toBeInTheDocument();
+        expect(await value(await card('Failures'))).toHaveTextContent('5');
+        expect(await value(await card('Workflow runs'))).toHaveTextContent('33');
 
         fireEvent.click(screen.getByRole('button', { name: '7 days' }));
-        expect(await (await failures()).findByText('2', { selector: 'span.font-display' })).toBeInTheDocument();
-        expect(await (await runsCard()).findByText('31')).toBeInTheDocument();
-        expect(summaryCalls().map(([, c]) => (c as { params: { range: string } }).params.range)).toEqual(['30d', '7d']);
+        await waitFor(() => expect(windowCalls()).toHaveLength(2));
+        // The 7 day answer has not come: the 30 day numbers are gone and the cards wait.
+        const failures = within(await card('Failures'));
+        expect(failures.queryByTestId('stat-value')).not.toBeInTheDocument();
+        expect(failures.queryByText('5')).not.toBeInTheDocument();
+        expect(within(await card('Workflow runs')).queryByTestId('stat-value')).not.toBeInTheDocument();
+
+        release(byRange('7d'));
+        expect(await value(await card('Failures'))).toHaveTextContent('2');
+        expect(await value(await card('Workflow runs'))).toHaveTextContent('31');
+        expect(windowCalls().map(([, c]) => (c as { params: { range: string } }).params.range)).toEqual(['30d', '7d']);
     });
 
-    it.each([404, 403, 500])('show Unknown on those two cards alone when the summary answers %i, with no toast', async (status) => {
-        answer({ published: [], drafts: [], runs: [], failed: [], totals: { published: 42, drafts: 5 }, overview: status });
+    it.each([404, 403, 500])('show Unknown on those two cards alone when the read answers %i', async (status) => {
+        answer({ ...base, totals: { published: 42, drafts: 5 }, runs: status });
         renderCards(30);
         for (const label of ['Workflow runs', 'Failures']) {
             const c = within(await card(label));
             expect(await c.findByText('Unknown')).toBeInTheDocument();
             expect(c.queryByTestId('stat-value')).not.toBeInTheDocument();
             expect(c.queryByText('0')).not.toBeInTheDocument();
-            expect(c.queryByText('None')).not.toBeInTheDocument();
+            expect(c.queryByText(/None/)).not.toBeInTheDocument();
+            expect(c.queryByTestId('spark')).not.toBeInTheDocument();
             expect(c.queryByRole('alert')).not.toBeInTheDocument();
         }
         expect(await within(await card('Published')).findByText('42')).toBeInTheDocument();
         expect(await within(await card('Drafts')).findByText('5')).toBeInTheDocument();
         expect(screen.getAllByText('Unknown')).toHaveLength(2);
         expect(screen.queryByText('Could not load')).not.toBeInTheDocument();
-        expect(toast).not.toHaveBeenCalled();
-        expect(toast.error).not.toHaveBeenCalled();
     });
 
-    it('show Unknown on the card whose part the caller may not read, and the number on the other', async () => {
-        answer({ published: [], drafts: [], runs: [], failed: [], overview: { runs24h: null, failed: { current: 3 } } });
+    it('show Unknown on a core that counted every run, whatever the range, and the numbers on one that counted the window', async () => {
+        answer({ ...base, runs: { current: { Succeeded: 800, Failed: 120 }, older: true } });
+        const { unmount } = renderCards(30);
+        expect(await within(await card('Workflow runs')).findByText('Unknown')).toBeInTheDocument();
+        expect(await within(await card('Failures')).findByText('Unknown')).toBeInTheDocument();
+        expect(screen.queryByText('920')).not.toBeInTheDocument();
+        expect(screen.queryByText('120')).not.toBeInTheDocument();
+        unmount();
+
+        answer({ ...base, runs: { current: { Succeeded: 800, Failed: 120 } } });
         renderCards(30);
-        expect(await (await runsCard()).findByText('Unknown')).toBeInTheDocument();
-        expect(await (await failures()).findByText('3', { selector: 'span.font-display' })).toBeInTheDocument();
+        expect(await value(await card('Workflow runs'))).toHaveTextContent('920');
+        expect(await value(await card('Failures'))).toHaveTextContent('120');
     });
 
-    it('show Unknown on both when the caller may not read runs at all', async () => {
-        answer({ published: [], drafts: [], runs: [], failed: [], overview: { runs24h: null, failed: null } });
+    it('show Unknown, not a number that may be short, on the cards core capped', async () => {
+        answer({ ...base, runs: { current: { Succeeded: 1000, Failed: 3 }, capped: ['Succeeded'] } });
         renderCards(30);
-        expect(await (await runsCard()).findByText('Unknown')).toBeInTheDocument();
-        expect(await (await failures()).findByText('Unknown')).toBeInTheDocument();
+        expect(await within(await card('Workflow runs')).findByText('Unknown')).toBeInTheDocument();
+        expect(await value(await card('Failures'))).toHaveTextContent('3');
     });
 
-    it('show Unknown on a core older than the range, which would answer 24 hours under any range', async () => {
-        recordContractVersion('16');
-        answer({ published: [], drafts: [], runs: [], failed: [], overview: summaryFor });
-        renderCards(30);
-        expect(await (await runsCard()).findByText('Unknown')).toBeInTheDocument();
-        expect(await (await failures()).findByText('Unknown')).toBeInTheDocument();
-        expect(screen.queryByText('5', { selector: 'span.font-display' })).not.toBeInTheDocument();
-    });
-
-    it('show the numbers on a core that speaks the contract of the range', async () => {
-        recordContractVersion('17');
-        answer({ published: [], drafts: [], runs: [], failed: [], overview: summaryFor });
-        renderCards(30);
-        expect(await (await failures()).findByText('5', { selector: 'span.font-display' })).toBeInTheDocument();
-    });
-
-    it('draw no bars on either, whatever the run lists hold', async () => {
+    it('draw bars from the series, and the failures from the failed days alone', async () => {
+        const day = { Succeeded: 2 };
         answer({
-            published: [],
-            drafts: [],
-            runs: [daysAgo(1), daysAgo(2)],
-            failed: [daysAgo(1), daysAgo(2)],
-            overview: { runs24h: 2, failed: { current: 2, prior: 1 } },
+            ...base,
+            runs: { current: { Succeeded: 58, Failed: 3 }, series: [...Array.from({ length: 29 }, () => day), { Succeeded: 2, Failed: 3 }] },
         });
         renderCards(30);
-        await (await failures()).findByText('2', { selector: 'span.font-display' });
-        expect((await runsCard()).queryByTestId('spark')).not.toBeInTheDocument();
-        expect((await failures()).queryByTestId('spark')).not.toBeInTheDocument();
+        const heights = async (label: string) =>
+            Array.from((await within(await card(label)).findByTestId('spark')).children).map((c) => Number.parseFloat((c as HTMLElement).style.height));
+        const runs = await heights('Workflow runs');
+        const failures = await heights('Failures');
+        expect(runs).toHaveLength(12);
+        expect(failures).toHaveLength(12);
+        // Failures were all on the last day: only the last bar rises. Runs came every day: the last bar is the tallest.
+        expect(new Set(failures.slice(0, -1)).size).toBe(1);
+        expect(failures.at(-1)).toBeGreaterThan(failures[0]);
+        expect(Math.max(...runs)).toBe(runs.at(-1));
     });
 
-    it('say the Workflow runs count is for 24 hours, whatever the range', async () => {
-        answer({ published: [], drafts: [], runs: [], failed: [], overview: summaryFor });
-        renderCards(90);
-        const c = await runsCard();
-        expect(await c.findByText('35')).toBeInTheDocument();
-        expect(c.getByText('Last 24 hours')).toBeInTheDocument();
+    it('draw one bar a day for 7 days, and none when core sends no series', async () => {
+        answer({ ...base, runs: { current: { Succeeded: 7 }, series: Array.from({ length: 7 }, () => ({ Succeeded: 1 })) } });
+        const { unmount } = renderCards(7);
+        expect((await within(await card('Workflow runs')).findByTestId('spark')).children).toHaveLength(7);
+        unmount();
+        answer({ ...base, runs: { current: { Succeeded: 7 } } });
+        renderCards(7);
+        await value(await card('Workflow runs'));
+        expect(within(await card('Workflow runs')).queryByTestId('spark')).not.toBeInTheDocument();
     });
 });
 
-describe('the change on Failures', () => {
-    const withPrior = (current: number, prior: number | null) =>
-        ({ runs24h: 1, failed: { current, prior } }) as Summary;
+describe('what each card says of its window', () => {
+    it('says the days for Failures: a count, and None when there are none', async () => {
+        answer({ ...base, runs: { current: { Failed: 5 } } });
+        const { unmount } = renderCards(30);
+        expect(await within(await card('Failures')).findByText('5 in 30 days, 5 new')).toBeInTheDocument();
+        unmount();
 
-    it('sets the count against the window before it when core sends one', async () => {
-        answer({ published: [], drafts: [], runs: [], failed: [], overview: withPrior(5, 2) });
-        renderCards(30);
-        expect(await within(await card('Failures')).findByText('5 for you, 3 more')).toBeInTheDocument();
+        answer({ ...base, runs: { current: { Succeeded: 3 } } });
+        renderCards(7);
+        expect(await within(await card('Failures')).findByText('None in 7 days, no change')).toBeInTheDocument();
     });
 
-    it('draws no change when core sends no earlier count', async () => {
-        answer({ published: [], drafts: [], runs: [], failed: [], overview: withPrior(5, null) });
-        renderCards(30);
-        expect(await within(await card('Failures')).findByText('5 for you')).toBeInTheDocument();
+    it('says the days for Workflow runs', async () => {
+        answer({ ...base, runs: { current: { Succeeded: 3 }, previous: { Succeeded: 3 } } });
+        renderCards(7);
+        expect(await within(await card('Workflow runs')).findByText('Last 7 days, no change')).toBeInTheDocument();
     });
 
-    it('draws no change at 90 days, where the earlier window is older than the runs core keeps', async () => {
-        answer({ published: [], drafts: [], runs: [], failed: [], overview: withPrior(5, 0) });
+    it('draws the caption muted on Workflow runs, and red on Failures only when there are failures', async () => {
+        answer({ ...base, runs: { current: { Succeeded: 3, Failed: 2 } } });
+        const { unmount } = renderCards(30);
+        const runs = await within(await card('Workflow runs')).findByText('Last 30 days, 5 new');
+        expect(runs).toHaveClass('text-muted-foreground');
+        expect(runs).not.toHaveClass('text-success');
+        expect(await within(await card('Failures')).findByText('2 in 30 days, 2 new')).toHaveClass('text-destructive');
+        unmount();
+
+        answer({ ...base, runs: { current: { Succeeded: 3 } } });
+        renderCards(30);
+        const none = await within(await card('Failures')).findByText(/^None in 30 days/);
+        expect(none).toHaveClass('text-muted-foreground');
+        expect(none).not.toHaveClass('text-destructive');
+    });
+
+    it('says the runs are the ones kept when retention took part of the window', async () => {
+        // The default keeps succeeded runs 7 days: a 30 day total is of what is left.
+        answer({ ...base, runs: { current: { Succeeded: 3, Failed: 1 }, succeededRetainedFrom: daysBefore(NOW, 7) } });
+        renderCards(30);
+        expect(await within(await card('Workflow runs')).findByText('Kept runs, last 30 days')).toBeInTheDocument();
+        expect(await within(await card('Failures')).findByText('1 in 30 days, 1 new')).toBeInTheDocument();
+    });
+
+    it('says the failures are the ones kept when failed runs are kept fewer days than the window', async () => {
+        answer({ ...base, runs: { current: { Failed: 2 }, failedRetainedFrom: daysBefore(NOW, 14) } });
+        renderCards(30);
+        expect(await within(await card('Failures')).findByText('2 kept in 30 days')).toBeInTheDocument();
+    });
+});
+
+describe('the change on Failures and Workflow runs', () => {
+    const failures = async () => within(await card('Failures'));
+
+    it('is drawn for 7 days against the 7 before', async () => {
+        answer({ ...base, runs: { current: { Failed: 5 }, previous: { Failed: 2 } } });
+        renderCards(7);
+        expect(await (await failures()).findByText('5 in 7 days, 3 more')).toBeInTheDocument();
+    });
+
+    it('is drawn for 30 days under the default retention of failed runs, 90 days', async () => {
+        answer({ ...base, runs: { current: { Failed: 5 }, previous: { Failed: 3 }, failedRetainedFrom: daysBefore(NOW, 90) } });
+        renderCards(30);
+        expect(await (await failures()).findByText('5 in 30 days, 2 more')).toBeInTheDocument();
+    });
+
+    it('is left out for 90 days under the default retention, which has dropped the earlier window', async () => {
+        answer({ ...base, runs: { current: { Failed: 9 }, previous: { Failed: 0 }, failedRetainedFrom: daysBefore(NOW, 90) } });
         renderCards(90);
-        expect(await within(await card('Failures')).findByText('5 for you')).toBeInTheDocument();
-        expect(screen.queryByText(/new|more|fewer|vs prior/)).not.toBeInTheDocument();
+        expect(await (await failures()).findByText('9 in 90 days')).toBeInTheDocument();
     });
 
-    it('draws no change on Workflow runs, which has no earlier count', async () => {
-        answer({ published: [], drafts: [], runs: [], failed: [], overview: withPrior(5, 2) });
+    it('is drawn for 90 days when the sweep is off', async () => {
+        answer({ ...base, runs: { current: { Failed: 9 }, previous: { Failed: 4 }, failedRetainedFrom: null } });
+        renderCards(90);
+        expect(await (await failures()).findByText('9 in 90 days, 5 more')).toBeInTheDocument();
+    });
+
+    it('is left out for 30 days when failed runs are kept 14 days', async () => {
+        answer({ ...base, runs: { current: { Failed: 5 }, previous: { Failed: 3 }, failedRetainedFrom: daysBefore(NOW, 14) } });
         renderCards(30);
-        const runs = within(await card('Workflow runs'));
-        expect(await runs.findByText('1')).toBeInTheDocument();
-        expect(runs.queryByText(/new|more|fewer|vs prior|No change/)).not.toBeInTheDocument();
+        expect(await (await failures()).findByText('5 kept in 30 days')).toBeInTheDocument();
+    });
+
+    it('is drawn on Workflow runs only where both sweeps keep the earlier window', async () => {
+        answer({ ...base, runs: { current: { Succeeded: 20 }, previous: { Succeeded: 10 }, succeededRetainedFrom: null, failedRetainedFrom: null } });
+        const { unmount } = renderCards(30);
+        expect(await within(await card('Workflow runs')).findByText('Last 30 days, 10 more')).toBeInTheDocument();
+        unmount();
+
+        answer({ ...base, runs: { current: { Succeeded: 20 }, previous: { Succeeded: 10 }, succeededRetainedFrom: null, failedRetainedFrom: daysBefore(NOW, 14) } });
+        renderCards(30);
+        expect(await within(await card('Workflow runs')).findByText('Kept runs, last 30 days')).toBeInTheDocument();
     });
 });
 
 describe('where each card says its number comes from', () => {
-    it('shows a source line and a tooltip on every card, and names it in the link', async () => {
-        answer({ published: [], drafts: [], runs: [], failed: [], overview: { runs24h: 4, failed: { current: 1 } } });
+    it('shows a source line and a tooltip on every card, and names the short source in the link', async () => {
+        answer({ ...base, runs: { current: { Succeeded: 3, Failed: 1 } } });
         renderCards(30);
-        await within(await card('Failures')).findByText('1', { selector: 'span.font-display' });
+        await value(await card('Failures'));
 
         const published = await card('Published');
         expect(within(published).getByText('Entries list')).toBeInTheDocument();
         expect(published).toHaveAttribute('title', 'From the entries list: every entry with status Published.');
-        expect(published).toHaveAccessibleName(/^Published\. .*From the entries list/);
+        expect(published).toHaveAccessibleName(/^Published\. .*Entries list$/);
 
         const drafts = await card('Drafts');
         expect(within(drafts).getByText('Entries list')).toBeInTheDocument();
         expect(drafts).toHaveAttribute('title', 'From the entries list: every entry with status Draft.');
 
         const runs = await card('Workflow runs');
-        expect(within(runs).getByText('Overview summary')).toBeInTheDocument();
-        expect(runs).toHaveAttribute('title', 'From the overview summary: runs in the last 24 hours, whatever the range.');
-        expect(runs).toHaveAccessibleName('Workflow runs. 4. Last 24 hours. From the overview summary: runs in the last 24 hours, whatever the range.');
+        expect(within(runs).getByText('Run counts')).toBeInTheDocument();
+        expect(runs).toHaveAttribute('title', 'From the run counts for the last 30 days: every run created in that time, whatever its status.');
+        expect(runs).toHaveAccessibleName('Workflow runs. 4. Last 30 days, 4 new. Run counts');
 
         const failures = await card('Failures');
-        expect(within(failures).getByText('Overview summary')).toBeInTheDocument();
-        expect(failures).toHaveAttribute('title', 'From the overview summary: failed and partly failed runs in the last 30 days.');
-        expect(failures).toHaveAccessibleName(/^Failures\. 1\. 1 for you\. From the overview summary: failed and partly failed runs in the last 30 days\.$/);
+        expect(within(failures).getByText('Run counts')).toBeInTheDocument();
+        expect(failures).toHaveAttribute('title', 'From the run counts for the last 30 days: Failed plus Partly failed runs created in that time.');
+        expect(failures).toHaveAccessibleName('Failures. 1. 1 in 30 days, 1 new. Run counts');
+    });
+
+    it('reads the tooltip once, as the description, and not again in the name', async () => {
+        answer({ ...base, runs: { current: { Failed: 1 } } });
+        renderCards(7);
+        await value(await card('Failures'));
+        const failures = await card('Failures');
+        expect(failures).toHaveAccessibleDescription('From the run counts for the last 7 days: Failed plus Partly failed runs created in that time.');
+        expect(failures.getAttribute('aria-label')).not.toContain('From the run counts');
     });
 
     it('names the range the Failures count covers', async () => {
-        answer({ published: [], drafts: [], runs: [], failed: [], overview: { runs24h: 4, failed: { current: 1 } } });
-        renderCards(7);
-        expect(await card('Failures')).toHaveAttribute('title', expect.stringContaining('in the last 7 days'));
+        answer({ ...base, runs: { current: { Failed: 1 } } });
+        renderCards(90);
+        expect(await card('Failures')).toHaveAttribute('title', expect.stringContaining('last 90 days'));
     });
 
-    it('says unknown in the name of a card the summary could not give', async () => {
-        answer({ published: [], drafts: [], runs: [], failed: [], overview: 404 });
+    it('says unknown in the name of a card the counts could not give', async () => {
+        answer({ ...base, runs: 404 });
         renderCards(30);
         await within(await card('Failures')).findByText('Unknown');
-        expect(await card('Failures')).toHaveAccessibleName(/^Failures\. unknown\. From the overview summary/);
+        expect(await card('Failures')).toHaveAccessibleName('Failures. unknown. Run counts');
     });
 });
