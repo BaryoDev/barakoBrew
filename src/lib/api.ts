@@ -149,6 +149,12 @@ function sessionMoved(tenant: string | null): boolean {
     return tenantOfToken(tokenStore.token) !== tenant;
 }
 
+/** The tenant of the bearer token a request was sent with. */
+function tenantOfBearer(config: { headers?: { Authorization?: unknown } }): string | null {
+    const header = config.headers?.Authorization;
+    return typeof header === 'string' ? tenantOfToken(header.replace(/^Bearer /, '')) : null;
+}
+
 async function refreshAccessToken(): Promise<string | null> {
     // Carry the current tenant into the refresh: the API mints the new token for the tenant in
     // X-Tenant, so without it a refreshed token would silently revert to the default tenant and
@@ -273,13 +279,18 @@ api.interceptors.response.use(
             !original.url?.includes('/api/auth/')
         ) {
             original._retried = true;
-            const token = await refreshSession();
+            let token = await refreshSession();
+            // A refresh dropped because the tenant changed under it leaves a live session in the
+            // store. If this request was sent under the tenant held now, the refresh it joined was
+            // for another one and said nothing about its token, so it gets one of its own.
+            if (!token && tokenStore.token && tenantOfBearer(original) === tenantOfToken(tokenStore.token)) {
+                token = await refreshSession();
+            }
             if (token) {
                 original.headers.Authorization = `Bearer ${token}`;
                 return api(original);
             }
-            // A refresh dropped because the tenant changed under it leaves a live session in the
-            // store. That is not a sign-out, so the request fails and the page stays.
+            // Still holding a session: not a sign-out, so the request fails and the page stays.
             if (tokenStore.token) return Promise.reject(error);
             const login = `${process.env.NEXT_PUBLIC_BASE_PATH ?? ''}/login`;
             if (!window.location.pathname.startsWith(login)) {

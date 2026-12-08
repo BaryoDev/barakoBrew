@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { type QueryClient } from '@tanstack/react-query';
+import { useQuery, type QueryClient } from '@tanstack/react-query';
 
 /**
  * What stays on screen when the tenant changes or the person signs out.
@@ -58,10 +58,12 @@ function requestNamed(name: string) {
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((r) => {
-    resolve = r;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 interface Call {
@@ -74,10 +76,11 @@ let answer: (url: string, tenant: string | null, nth: number) => unknown;
 
 /** What each tenant's API would say, for the three reads under test. */
 function answerFor(url: string, tenant: string | null): unknown {
-  const who = tenant === 'globex' ? 'Globex' : 'Acme';
+  const who = tenant ? tenant[0].toUpperCase() + tenant.slice(1) : 'Acme';
   if (url === '/api/requests') return page([requestNamed(`${who} request`)]);
   if (url === '/api/connectors') return page([{ slug: 'c', name: `${who} connector`, baseUrl: 'https://x.example', enabled: true }]);
   if (url === '/api/content-types') return page([{ name: 'a', displayName: `${who} type`, fields: [] }]);
+  if (url === '/api/pinned') return { label: `${who} pinned` };
   if (url === '/api/modules') return page([{ name: 'Press', enabled: true }]);
   if (url === '/api/me/tenants') {
     return page([
@@ -120,6 +123,15 @@ function Types() {
   );
 }
 
+/** A screen that takes its tenant from a prop that never changes, so it stays on the first tenant's key. */
+function Pinned({ tenant }: { tenant: string }) {
+  const pinned = useQuery({
+    queryKey: ['pinned', tenant],
+    queryFn: async () => (await api.get<{ label: string }>('/api/pinned')).data.label,
+  });
+  return <p>{`Pinned: ${pinned.data ?? 'none'}`}</p>;
+}
+
 function Modules() {
   const modules = useModules();
   const report = modules.data;
@@ -141,6 +153,15 @@ function SwitchButton() {
       <button type="button" onClick={() => switcher.mutate('acme')}>
         Switch back
       </button>
+      <button
+        type="button"
+        onClick={() => {
+          switcher.mutate('globex');
+          switcher.mutate('initech');
+        }}
+      >
+        Switch twice
+      </button>
     </>
   );
 }
@@ -154,7 +175,15 @@ function SignOutButton() {
   );
 }
 
-function App({ client, showRequests = true }: { client: QueryClient; showRequests?: boolean }) {
+function App({
+  client,
+  showRequests = true,
+  showPinned = false,
+}: {
+  client: QueryClient;
+  showRequests?: boolean;
+  showPinned?: boolean;
+}) {
   return (
     <QueryProvider client={client}>
       <SwitchButton />
@@ -163,6 +192,7 @@ function App({ client, showRequests = true }: { client: QueryClient; showRequest
       <Modules />
       {showRequests && <Requests />}
       {showRequests && <Types />}
+      {showPinned && <Pinned tenant="acme" />}
     </QueryProvider>
   );
 }
@@ -296,6 +326,79 @@ describe('switching tenant', () => {
     expect(client.getQueryData(['schemas', 'list', 'globex'])).toBeUndefined();
   });
 
+  it('never reads a key that names the tenant it left, even for a screen pinned to it', async () => {
+    const client = createAppQueryClient();
+    render(<App client={client} showPinned />);
+    await screen.findByText('Pinned: Acme pinned');
+
+    const before = calls.length;
+    await clickAndSettle('Switch');
+    await screen.findByText('Globex request');
+
+    expect(calls.slice(before).filter((c) => c.url === '/api/pinned')).toEqual([]);
+    await screen.findByText('Pinned: none');
+    expect(client.getQueryData(['pinned', 'acme'])).toBeUndefined();
+  });
+
+  it('reads once under the new tenant for a hook that mounts after the switch', async () => {
+    const client = createAppQueryClient();
+    const view = render(<App client={client} />);
+    await screen.findByText('Acme type');
+    view.rerender(<App client={client} showRequests={false} />);
+
+    await clickAndSettle('Switch');
+    await waitFor(() => expect(tenantOfToken(tokenStore.token)).toBe('globex'));
+    const before = calls.length;
+    view.rerender(<App client={client} showRequests />);
+    await screen.findByText('Globex type');
+    await screen.findByText('Globex request');
+
+    const types = calls.slice(before).filter((c) => c.url === '/api/content-types');
+    expect(types).toEqual([{ url: '/api/content-types', tenant: 'globex' }]);
+    expect(client.getQueryData(['schemas', 'list', 'acme'])).toBeUndefined();
+  });
+
+  it('ends with only the last tenant answers when two switches land in one turn', async () => {
+    const client = createAppQueryClient();
+    render(<App client={client} />);
+    await screen.findByText('Acme type');
+    await screen.findByText('Acme request');
+
+    const before = calls.length;
+    await clickAndSettle('Switch twice');
+    await screen.findByText('Initech type');
+    await screen.findByText('Initech request');
+    await screen.findByText('Initech connector');
+
+    expect(tenantOfToken(tokenStore.token)).toBe('initech');
+    expect(screen.queryByText('Acme type')).not.toBeInTheDocument();
+    expect(screen.queryByText('Globex type')).not.toBeInTheDocument();
+    expect(screen.queryByText('Globex request')).not.toBeInTheDocument();
+    expect(client.getQueryData(['schemas', 'list', 'acme'])).toBeUndefined();
+    expect(client.getQueryData(['schemas', 'list', 'globex'])).toBeUndefined();
+    expect(client.getQueryData(['schemas', 'list', 'initech'])).toHaveLength(1);
+    // A read made for the middle tenant, if one got out, is cancelled and never kept. For the last
+    // tenant each visible key is read exactly once.
+    const last = calls.slice(before).filter((c) => c.tenant === 'initech');
+    for (const url of ['/api/content-types', '/api/requests', '/api/connectors']) {
+      expect(last.filter((c) => c.url === url)).toHaveLength(1);
+    }
+  });
+
+  it('still reads what a switch emptied when something in the drop throws', async () => {
+    const client = createAppQueryClient();
+    render(<App client={client} />);
+    await screen.findByText('Acme request');
+
+    vi.spyOn(client, 'invalidateQueries').mockImplementation(() => {
+      throw new Error('invalidate failed');
+    });
+    await clickAndSettle('Switch');
+
+    await screen.findByText('Globex request');
+    expect(screen.queryByText('Acme request')).not.toBeInTheDocument();
+  });
+
   it('keeps the memberships on screen and reads them again under the new token', async () => {
     render(<App client={createAppQueryClient()} />);
     await screen.findByText('Memberships: North club, South club');
@@ -330,6 +433,36 @@ describe('what a switch leaves in the cache', () => {
     await screen.findByText('Modules: Press, Brew');
   });
 
+  it('does not keep the module report when reading it again fails', async () => {
+    render(<App client={createAppQueryClient()} />);
+    await screen.findByText('Modules: Press');
+
+    const reread = deferred<unknown>();
+    answer = (url, tenant, nth) => (url === '/api/modules' && nth === 2 ? reread.promise : answerFor(url, tenant));
+    await clickAndSettle('Switch');
+    await waitFor(() => expect(calls.filter((c) => c.url === '/api/modules')).toHaveLength(2));
+    expect(screen.getByText('Modules: Press')).toBeInTheDocument();
+
+    reread.reject(new Error('500'));
+    await screen.findByText('Modules: none');
+    expect(screen.queryByText('Modules: Press')).not.toBeInTheDocument();
+  });
+
+  it('keeps the memberships when reading them again fails, since they are the person own list', async () => {
+    // Only the wait before the app's one retry is overridden, so both attempts fail without a pause.
+    render(<App client={createAppQueryClient({ retryDelay: 0 })} />);
+    await screen.findByText('Memberships: North club, South club');
+
+    answer = (url, tenant, nth) => {
+      if (url === '/api/me/tenants' && nth >= 2) throw new Error('500');
+      return answerFor(url, tenant);
+    };
+    await clickAndSettle('Switch');
+    await waitFor(() => expect(calls.filter((c) => c.url === '/api/me/tenants')).toHaveLength(3));
+
+    expect(screen.getByText('Memberships: North club, South club')).toBeInTheDocument();
+  });
+
   it('keeps the reachability answer and drops a key nothing lists as deployment wide', async () => {
     const client = createAppQueryClient();
     render(<App client={client} />);
@@ -345,10 +478,10 @@ describe('what a switch leaves in the cache', () => {
   });
 
   it('is exactly this list, each entry with its reason', () => {
-    expect(SURVIVES_SWITCH.map((entry) => [...entry.key])).toEqual([
-      ['me', 'tenants'],
-      ['modules'],
-      ['instance', 'reachability'],
+    expect(SURVIVES_SWITCH.map((entry) => [[...entry.key], entry.ifRereadFails])).toEqual([
+      [['me', 'tenants'], 'keep'],
+      [['modules'], 'unreadable'],
+      [['instance', 'reachability'], 'keep'],
     ]);
     expect(SURVIVES_SWITCH.every((entry) => entry.reason.length > 20)).toBe(true);
   });

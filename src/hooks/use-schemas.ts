@@ -19,8 +19,8 @@ import type {
 // existing caller's behaviour.
 export function useSchemas(enabled = true) {
     // The tenant is in the key, so a list read under one tenant is never filed under another. A
-    // switch also empties the cache (dropCachedTenantData), and this hook's own key is what lets the
-    // refetch go to the new key rather than the old one. After the 'schemas' prefix the mutations
+    // switch also empties the cache (dropCachedTenantData), and this hook's own observer then reads
+    // the new key when it renders with the new tenant. After the 'schemas' prefix the mutations
     // invalidate on.
     const tenant = useCurrentTenant();
     return useQuery({
