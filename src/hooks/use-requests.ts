@@ -58,9 +58,10 @@ export interface RequestDefinition {
 /**
  * What the form holds. The same fields the save endpoint takes, all of them strings or maps.
  *
- * `querySlug` is here without an input for it. The save endpoint upserts on the slug and assigns
- * every field it was given, so a draft that leaves the field out saves null over whatever the
- * definition had. The screen shows it and posts it back unchanged.
+ * `querySlug` is the named query a template reads as `{{query.rows}}`, or an empty string for none.
+ * The save endpoint upserts on the slug and assigns every field it was given, so a draft that
+ * leaves the field out saves null over whatever the definition had. Every save posts it, and an
+ * empty string goes out as null.
  */
 export interface RequestDraft {
   name: string;
@@ -79,9 +80,8 @@ export interface RequestDraft {
 /**
  * An existing definition loaded back into the form.
  *
- * Every field the save endpoint assigns has to come out of here, including the ones this screen has
- * no input for: the endpoint upserts on the slug and assigns unconditionally, so a field the draft
- * drops is a field the next save nulls.
+ * Every field the save endpoint assigns has to come out of here: the endpoint upserts on the slug
+ * and assigns unconditionally, so a field the draft drops is a field the next save nulls.
  */
 export function toDraft(request: RequestDefinition): RequestDraft {
   return {
@@ -279,17 +279,6 @@ export function templateVariables(draft: RequestDraft): string[] {
   }
 
   return found;
-}
-
-/**
- * The variables the composer will refuse rather than substitute.
- *
- * Named queries exist, but the composer cannot read one into a template yet (#328), so it refuses
- * the whole request rather than posting the literal text to a third party. Saying so on the form is
- * the difference between a warning and a dry run that fails for a reason nobody expected.
- */
-export function unresolvableVariables(names: string[]): string[] {
-  return names.filter((name) => name.toLowerCase().startsWith('query.'));
 }
 
 /**

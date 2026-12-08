@@ -1,8 +1,10 @@
 'use client';
 
 import { useMemo, useState } from 'react';
+import Link from 'next/link';
 import { toast } from 'sonner';
 import { useContents } from '@/hooks/use-contents';
+import { useQueryDefinitions } from '@/hooks/use-queries';
 import {
   REQUEST_METHODS,
   SUCCESS_RULES,
@@ -13,7 +15,6 @@ import {
   prettyBody,
   templateVariables,
   toDraft,
-  unresolvableVariables,
   useConnectorOptions,
   useDeleteRequest,
   useDryRunRequest,
@@ -23,7 +24,7 @@ import {
   type RequestDefinition,
   type RequestDraft,
 } from '@/hooks/use-requests';
-import { apiErrorMessage } from '@/lib/api';
+import { apiErrorMessage, isForbidden, isNotFound } from '@/lib/api';
 import { PageHeader } from '@/components/patterns/page-header';
 import { EmptyState } from '@/components/patterns/empty-state';
 import { ErrorState } from '@/components/patterns/error-state';
@@ -168,6 +169,7 @@ export default function RequestsPage() {
   const requests = useRequests();
   const connectors = useConnectorOptions();
   const entries = useContents({ pageSize: 50 });
+  const queryList = useQueryDefinitions();
   const save = useSaveRequest();
   const remove = useDeleteRequest();
   const dryRun = useDryRunRequest();
@@ -195,7 +197,16 @@ export default function RequestsPage() {
     () => (draft ? templateVariables({ ...draft, headerTemplates: headers.headers }) : []),
     [draft, headers.headers],
   );
-  const unresolvable = unresolvableVariables(variables);
+
+  const queries = queryList.data?.items ?? [];
+  // An API without the list (404) or a caller who may not read it (403) has no picker. The stored
+  // slug stays in the draft and goes back on save.
+  const queryListFailed = !queryList.data && queryList.isError;
+  const queryListGone =
+    queryListFailed && (isNotFound(queryList.error) || isForbidden(queryList.error));
+  // A capped page cannot say a slug is missing, only that it is not on the first page.
+  const queryListComplete = queryList.data !== undefined && queryList.data.totalItems <= queries.length;
+  const queryListed = queries.some((q) => q.slug === draft?.querySlug);
 
   const problem = draft ? (headers.problem ?? checkDraft({ ...draft, headerTemplates: headers.headers })) : null;
 
@@ -507,13 +518,50 @@ export default function RequestsPage() {
             </div>
           </div>
 
-          {draft.querySlug.length > 0 && (
+          {!queryListGone && (
             <div className="mt-4">
               <Label htmlFor="request-query">Named query</Label>
-              <Input id="request-query" value={draft.querySlug} readOnly />
-              <p className="text-muted-foreground mt-1 text-[12px]">
-                Set through the API. This screen shows it and saves it back unchanged; a template
-                still cannot read a query yet (#328).
+              <select
+                id="request-query"
+                className={FIELD}
+                value={draft.querySlug}
+                disabled={queryList.isLoading || queryListFailed}
+                aria-describedby="request-query-hint"
+                onChange={(e) => setDraft({ ...draft, querySlug: e.target.value })}
+              >
+                <option value="">None</option>
+                {draft.querySlug.length > 0 && !queryListed && (
+                  <option value={draft.querySlug}>
+                    {queryListComplete ? `${draft.querySlug} (not found)` : draft.querySlug}
+                  </option>
+                )}
+                {queries.map((query) => (
+                  <option key={query.slug} value={query.slug}>
+                    {query.name} ({query.slug})
+                  </option>
+                ))}
+              </select>
+              <p id="request-query-hint" className="text-muted-foreground mt-1 text-[12px]">
+                {queryList.isLoading ? (
+                  'Loading queries...'
+                ) : queryListFailed ? (
+                  'The queries could not be listed, so the saved one is kept as it is.'
+                ) : queries.length === 0 ? (
+                  <>
+                    No queries yet.{' '}
+                    <Link href="/queries" className="underline">
+                      Build one under Queries
+                    </Link>
+                    .
+                  </>
+                ) : (
+                  <>
+                    A template reads its rows as <span className="font-mono">{'{{query.rows}}'}</span>,
+                    or one field as <span className="font-mono">{'{{query.field}}'}</span>.
+                    {!queryListComplete &&
+                      ` Showing the first ${queries.length} of ${queryList.data?.totalItems}.`}
+                  </>
+                )}
               </p>
             </div>
           )}
@@ -553,23 +601,13 @@ export default function RequestsPage() {
                 {variables.map((name) => (
                   <Badge
                     key={name}
-                    variant={unresolvable.includes(name) ? 'destructive' : 'secondary'}
+                    variant="secondary"
                     className="font-mono"
                   >
                     {name}
                   </Badge>
                 ))}
               </div>
-            )}
-
-            {unresolvable.length > 0 && (
-              <p className="mt-3 flex items-start gap-2 text-[12.5px]">
-                <IconWarning aria-hidden className="mt-0.5 size-4 shrink-0" />
-                <span>
-                  A request template cannot read a named query yet (#328), so the server refuses one
-                  rather than posting the literal text to a provider. Remove it.
-                </span>
-              </p>
             )}
 
             <p className="text-muted-foreground mt-3 text-[12.5px]">

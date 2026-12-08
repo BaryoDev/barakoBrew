@@ -9,6 +9,10 @@ moved. Which API a console works against is stated per release instead.
 
 ## [Unreleased]
 
+### Added
+
+- The request editor picks a named query from the tenant's queries, with None to clear it. A saved slug that is not in the list stays selected and is marked not found. Against an API without the query list the picker is left out and the saved slug goes back unchanged. The notes saying a template cannot read a query are gone.
+
 ### Changed
 
 - The quickstart starts console 1.16.0 by default.
