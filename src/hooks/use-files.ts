@@ -65,13 +65,14 @@ export function useFiles(page: number) {
 export async function uploadFile(
     file: File,
     isPublic: boolean,
-    options: { onProgress?: (progress: number) => void } = {},
+    options: { onProgress?: (progress: number) => void; signal?: AbortSignal } = {},
 ): Promise<UploadedFile> {
     const form = new FormData();
     form.append('file', file);
     form.append('isPublic', isPublic ? 'true' : 'false');
-    const { onProgress } = options;
+    const { onProgress, signal } = options;
     const response = await api.post<UploadedFile>('/api/files', form, {
+        signal,
         onUploadProgress: onProgress
             ? (event) => {
                   const total = event.total ?? 0;

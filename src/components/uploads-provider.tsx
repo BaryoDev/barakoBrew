@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useEffect, useMemo, useSyncExternalStore } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { apiErrorMessage } from '@/lib/api';
+import { apiErrorMessage, sessionScope, subscribeToAuth } from '@/lib/api';
 import { uploadFile } from '@/hooks/use-files';
 import { UploadQueue, type UploadJob, type UploadRequest } from '@/lib/upload-queue';
 
@@ -30,19 +30,31 @@ export function UploadsProvider({ children }: { children: React.ReactNode }) {
     const queue = useMemo(
         () =>
             new UploadQueue(
-                async ({ file, isPublic }, onProgress) => {
+                async ({ file, isPublic }, onProgress, signal) => {
                     try {
-                        return await uploadFile(file, isPublic, { onProgress });
+                        return await uploadFile(file, isPublic, { onProgress, signal });
                     } catch (error) {
                         // The tray shows one line per file, so the API's reason has to travel with
                         // the rejection rather than be read off a shared mutation.
                         throw new Error(apiErrorMessage(error, 'The upload failed.'));
                     }
                 },
-                { onUploaded: () => queryClient.invalidateQueries({ queryKey: ['files'] }) },
+                { onUploaded: () => queryClient.invalidateQueries({ queryKey: ['files'] }), scope: sessionScope },
             ),
         [queryClient],
     );
+
+    // Files queued under one tenant or person are not sent as the next. The queue lives above the
+    // routes, so it has to be emptied here: nothing else clears it when the token changes.
+    useEffect(() => {
+        let held = sessionScope();
+        return subscribeToAuth(() => {
+            const now = sessionScope();
+            if (now === held) return;
+            held = now;
+            queue.reset();
+        });
+    }, [queue]);
 
     const jobs = useSyncExternalStore(queue.subscribe, queue.getSnapshot, queue.getSnapshot);
     const busy = jobs.some((job) => job.status === 'queued' || job.status === 'uploading');

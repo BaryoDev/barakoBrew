@@ -145,13 +145,32 @@ const switchListeners = new Set<() => void>();
  * is removed.
  */
 export function dropCachedTenantData(queryClient: QueryClient, leftTenant: string | null) {
+  emptyCache(queryClient, leftTenant, { keepPersonData: true });
+}
+
+/**
+ * Empties everything cached, for a session that is now another person's. Nothing survives: the
+ * person's own list of tenants is theirs and not the next person's. It runs the same way a tenant
+ * switch does (what has a screen on it is reset and read again once the screens have moved).
+ *
+ * The module list's `unreadable` marker is not applied here. That marker exists so a failed read does
+ * not leave the previous answer in place, and on a person change there is no previous answer: the
+ * entry is reset or removed, so a failed read leaves it without data.
+ *
+ * Run it after the new token is stored.
+ */
+export function dropCachedPersonData(queryClient: QueryClient) {
+  emptyCache(queryClient, null, { keepPersonData: false });
+}
+
+function emptyCache(queryClient: QueryClient, leftTenant: string | null, { keepPersonData }: { keepPersonData: boolean }) {
   const cache = queryClient.getQueryCache();
   const emptied = awaitingRefetch.get(queryClient) ?? { left: new Set<string>(), queries: new Set<Query>() };
   if (leftTenant) emptied.left.add(leftTenant);
   try {
     notifyManager.batch(() => {
       for (const query of cache.findAll()) {
-        if (survives(query.queryKey)) continue;
+        if (keepPersonData && survives(query.queryKey)) continue;
         if (query.getObserversCount() > 0) {
           query.reset();
           emptied.queries.add(query);
@@ -160,7 +179,7 @@ export function dropCachedTenantData(queryClient: QueryClient, leftTenant: strin
         }
       }
     });
-    for (const entry of SURVIVES_SWITCH) {
+    for (const entry of keepPersonData ? SURVIVES_SWITCH : []) {
       if (!entry.reread) continue;
       void queryClient.invalidateQueries({ queryKey: entry.key, exact: true }).then(() => {
         if (entry.ifRereadFails !== 'unreadable') return;

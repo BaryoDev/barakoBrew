@@ -20,8 +20,8 @@ const { useWorkflowRuns, useRetryAttempt, backoffDelay, COUNTS_REFRESH_MS, HOLE_
 type Params = Record<string, string | number>;
 type Responder = (params: Params) => unknown;
 
-function tokenFor(tenant: string): string {
-  return `eyJhbGciOiJub25lIn0.${btoa(JSON.stringify({ sub: 'u1', tenant }))}.sig`;
+function tokenFor(tenant: string, user = 'u1'): string {
+  return `eyJhbGciOiJub25lIn0.${btoa(JSON.stringify({ sub: 'u1', UserId: user, tenant }))}.sig`;
 }
 
 function run(id: string, created: string, extra: Record<string, unknown> = {}) {
@@ -178,6 +178,35 @@ describe('polling the run list', () => {
 
     await settle(POLL_INTERVAL_MS);
     expect(sentCursor(2)).toBe('cursor-2');
+  });
+
+  it('drops a poll that answers after another person took the tab in the same tenant', async () => {
+    const A = run('a', '10:00');
+    const B = run('b', '09:00');
+    const C = run('c', '11:00', { status: 'Pending', updatedAt: '2026-10-19T10:11:00Z' });
+    let release: () => void = () => {};
+    vi.mocked(api.get).mockImplementation((async (_url: string, config?: { params?: Params }) => {
+      if ('changedSince' in (config?.params ?? {})) {
+        return new Promise<{ data: unknown }>((resolve) => {
+          release = () => resolve({ data: page([C], { cursor: 'cursor-1' }) });
+        });
+      }
+      return { data: page([A, B]) };
+    }) as typeof api.get);
+
+    const { result } = mount();
+    await settle();
+    expect(ids(result)).toEqual(['a', 'b']);
+
+    await settle(POLL_INTERVAL_MS);
+    expect(polls()).toHaveLength(1);
+
+    // Nothing here resets the list, so only the poll's own check stands between the answer and the page.
+    act(() => tokenStore.set(tokenFor('acme', 'u2')));
+    release();
+    await settle();
+
+    expect(ids(result)).toEqual(['a', 'b']);
   });
 
   it('moves the chips and the total when a poll changes the status of a run, though it carries no counts', async () => {

@@ -13,7 +13,7 @@ vi.mock('@/hooks/use-tenants', () => ({ useCurrentTenant: () => tenant }));
 let report: unknown;
 vi.mock('@/hooks/use-modules', () => ({ useModules: () => ({ data: report }) }));
 
-const { api } = await import('@/lib/api');
+const { api, tokenStore } = await import('@/lib/api');
 const { ModuleCard, ModuleCards } = await import('./module-card');
 
 const render = (ui: ReactElement) =>
@@ -142,6 +142,30 @@ describe('ModuleCard refresh', () => {
         expect(screen.queryByText('All good')).toBeNull();
         expect(api.post).toHaveBeenCalledTimes(1);
         expect(api.post).toHaveBeenCalledWith('/api/reports/today', undefined, { skipAuthRefresh: true });
+    });
+
+    it('drops a refresh answer that arrives after another person took the tab', async () => {
+        const tokenFor = (user: string) => `eyJhbGciOiJub25lIn0.${btoa(JSON.stringify({ UserId: user, tenant: 'cafe' }))}.sig`;
+        tokenStore.set(tokenFor('rosa'));
+        try {
+            vi.mocked(api.get).mockResolvedValue(answer());
+            let release: (value: unknown) => void = () => {};
+            vi.mocked(api.post).mockReturnValue(new Promise((resolve) => (release = resolve)) as never);
+            render(<ModuleCard module="Reports" card={withLabel} />);
+            await screen.findByText('All good');
+            const button = screen.getByRole('button', { name: 'Refresh' });
+            fireEvent.click(button);
+            expect(button).toBeDisabled();
+
+            act(() => tokenStore.set(tokenFor('juan')));
+            await act(async () => release(answer({ text: 'Fresh news' })));
+
+            await waitFor(() => expect(button).not.toBeDisabled());
+            expect(screen.queryByText('Fresh news')).toBeNull();
+            expect(screen.getByText('All good')).toBeInTheDocument();
+        } finally {
+            tokenStore.clear();
+        }
     });
 
     it('sends one POST for two quick clicks', async () => {

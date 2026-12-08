@@ -4,7 +4,7 @@ import { useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import axios from 'axios';
 import { formatDistanceToNow } from 'date-fns';
-import { api } from '@/lib/api';
+import { api, sessionScope } from '@/lib/api';
 import { useCurrentTenant } from '@/hooks/use-tenants';
 import { useModules } from '@/hooks/use-modules';
 import { retryAfterSeconds } from '@/lib/retry-after';
@@ -54,9 +54,13 @@ export function ModuleCard({ module, card }: { module: string; card: ModuleCardD
     if (busy.current) return;
     busy.current = true;
     setRefreshing(true);
+    const startedAs = sessionScope();
     try {
       const response = await api.post<unknown>(card.route, undefined, { skipAuthRefresh: true });
       const fresh = parseModuleCardContent(response.data, card.route);
+      // The key names the tenant and not the person, so an answer for one person must not land
+      // once another's session has taken the tab.
+      if (startedAs !== sessionScope()) return;
       if (fresh) {
         await queryClient.cancelQueries({ queryKey });
         queryClient.setQueryData(queryKey, fresh);

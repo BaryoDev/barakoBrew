@@ -18,10 +18,11 @@ function controllable() {
         progress: (fraction: number) => void;
         resolve: () => void;
         reject: (reason: Error) => void;
+        signal: AbortSignal;
     }[] = [];
-    const send = vi.fn((sent: UploadRequest, onProgress: (fraction: number) => void) => {
+    const send = vi.fn((sent: UploadRequest, onProgress: (fraction: number) => void, signal: AbortSignal) => {
         return new Promise<void>((resolve, reject) => {
-            calls.push({ name: sent.file.name, progress: onProgress, resolve: () => resolve(), reject });
+            calls.push({ name: sent.file.name, progress: onProgress, resolve: () => resolve(), reject, signal });
         });
     });
     return { send, calls };
@@ -134,6 +135,7 @@ describe('the upload queue', () => {
         expect(send).toHaveBeenCalledWith(
             expect.objectContaining({ isPublic: true }),
             expect.any(Function),
+            expect.any(AbortSignal),
         );
 
         calls[0].resolve();
@@ -156,5 +158,69 @@ describe('the upload queue', () => {
         calls[0].resolve();
         await settle();
         expect(seen.mock.calls.length).toBe(before);
+    });
+});
+
+describe('the upload queue across a change of session', () => {
+    it('does not send a file queued under one session once the session is another', async () => {
+        const { send, calls } = controllable();
+        let session: string | null = 'acme|rosa';
+        const queue = new UploadQueue(send, { scope: () => session });
+
+        queue.add([request('one.png'), request('two.png'), request('three.png')]);
+        expect(calls.map((call) => call.name)).toEqual(['one.png', 'two.png']);
+
+        session = 'globex|rosa';
+        calls[0].resolve();
+        await settle();
+
+        expect(calls.map((call) => call.name)).toEqual(['one.png', 'two.png']);
+        expect(queue.getSnapshot().map((job) => job.fileName)).toEqual(['one.png', 'two.png']);
+        expect(queue.getSnapshot().some((job) => job.fileName === 'three.png')).toBe(false);
+    });
+
+    it('does not send it after a sign-out either', async () => {
+        const { send, calls } = controllable();
+        let session: string | null = 'acme|rosa';
+        const queue = new UploadQueue(send, { scope: () => session });
+
+        queue.add([request('one.png'), request('two.png'), request('three.png')]);
+        session = null;
+        calls[1].resolve();
+        await settle();
+
+        expect(calls.map((call) => call.name)).toEqual(['one.png', 'two.png']);
+    });
+
+    it('sends a queued file as before while the session is the same', async () => {
+        const { send, calls } = controllable();
+        const queue = new UploadQueue(send, { scope: () => 'acme|rosa' });
+
+        queue.add([request('one.png'), request('two.png'), request('three.png')]);
+        calls[0].resolve();
+        await settle();
+
+        expect(calls.map((call) => call.name)).toEqual(['one.png', 'two.png', 'three.png']);
+    });
+
+    it('reset empties the tray, drops what was queued and aborts what was sending', async () => {
+        const { send, calls } = controllable();
+        const queue = new UploadQueue(send);
+
+        queue.add([request('one.png'), request('two.png'), request('three.png')]);
+        expect(queue.getSnapshot()).toHaveLength(3);
+
+        queue.reset();
+
+        expect(queue.getSnapshot()).toEqual([]);
+        expect(calls).toHaveLength(2);
+        expect(calls.map((call) => call.signal.aborted)).toEqual([true, true]);
+
+        calls[0].reject(new Error('aborted'));
+        calls[1].reject(new Error('aborted'));
+        await settle();
+
+        expect(calls).toHaveLength(2);
+        expect(queue.getSnapshot()).toEqual([]);
     });
 });

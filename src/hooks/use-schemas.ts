@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import axios from 'axios';
 import { api, type Paginated } from '@/lib/api';
+import { sessionBound } from '@/lib/session-bound';
 import { useCurrentTenant } from '@/hooks/use-tenants';
 import { findType } from '@/lib/lines';
 import type {
@@ -473,7 +474,7 @@ export function useSetLifecycle(name: string) {
                 throw error;
             }
         },
-        onSuccess: (outcome, variables) => {
+        ...sessionBound((outcome: SetLifecycleOutcome, variables: { dryRun: boolean }) => {
             const stored = outcome.kind === 'answered' && !variables.dryRun && outcome.result.changed;
             if (stored) {
                 // Before the refetch lands, so a second edit started at once begins from this save's
@@ -486,6 +487,6 @@ export function useSetLifecycle(name: string) {
             if (stored || outcome.kind === 'stale') {
                 queryClient.invalidateQueries({ queryKey: ['schemas'] });
             }
-        },
+        }),
     });
 }

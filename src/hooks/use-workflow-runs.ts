@@ -4,7 +4,7 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import axios from 'axios';
 import { z } from 'zod';
-import { api, paginatedSchema, parseResponse } from '@/lib/api';
+import { api, paginatedSchema, parseResponse, sessionScope } from '@/lib/api';
 import { applyCounts, isAsNew, isNewer, mergeRunPage } from '@/lib/run-merge';
 import type { Tone } from '@/components/patterns/status-badge';
 import { useCurrentTenant } from '@/hooks/use-tenants';
@@ -829,6 +829,9 @@ function startPolling(input: PollingInput): () => void {
 
     cursor ??= list.since;
     busy = true;
+    // The list key names the tenant and not the person. An answer asked for as one person is not
+    // merged once another's session has taken the tab.
+    const startedAs = sessionScope();
     let next = POLL_INTERVAL_MS;
     try {
       if (rereading || cursor === null) {
@@ -843,7 +846,7 @@ function startPolling(input: PollingInput): () => void {
         if (workflowId) params.workflowId = workflowId;
 
         const response = await api.get<unknown>('/api/workflow-runs', { params });
-        if (stopped) return;
+        if (stopped || startedAs !== sessionScope()) return;
         const polled = parseResponse(workflowRunListSchema(), response.data, 'GET /api/workflow-runs?changedSince');
 
         if (!polled.cursor) {
@@ -952,6 +955,7 @@ function startPolling(input: PollingInput): () => void {
   }
 
   async function readCounts(started: number) {
+    const startedAs = sessionScope();
     try {
       const params: Record<string, string | number> = { page: 1, pageSize: 1 };
       if (contentId) params.contentId = contentId;
@@ -960,7 +964,7 @@ function startPolling(input: PollingInput): () => void {
       const response = await api.get<unknown>('/api/workflow-runs', { params });
       const counted = parseResponse(workflowRunListSchema(), response.data, 'GET /api/workflow-runs?pageSize=1');
       list.throttle.countsFailures = 0;
-      if (stopped || !counted.statusCounts) return;
+      if (stopped || !counted.statusCounts || startedAs !== sessionScope()) return;
       // A read that began before newer counts landed is older than them.
       if (started < list.landedAt || started < list.countsAt) return;
 

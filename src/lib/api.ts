@@ -113,6 +113,58 @@ export function tenantOfToken(token: string | null): string | null {
     }
 }
 
+/** The person a token was minted for, read from its `UserId` claim (null when it carries none). */
+export function personOfToken(token: string | null): string | null {
+    if (!token) return null;
+    try {
+        const payload = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+        return typeof payload.UserId === 'string' ? payload.UserId : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Who this tab is signed in as: the tenant and the person its token names, or null with no token.
+ *
+ * Two reads are equal for as long as it is the same session, token refreshes included. A tenant
+ * switch, a sign-out and another person's session all change it, so a piece of work that read it
+ * when it started can ask whether its answer still belongs here.
+ */
+export function sessionScope(): string | null {
+    return scopeOfToken(tokenStore.token);
+}
+
+/** The scope a token names, in the form `sessionScope` reads from the store. */
+function scopeOfToken(token: string | null): string | null {
+    if (!token) return null;
+    return JSON.stringify([tenantOfToken(token), personOfToken(token)]);
+}
+
+/**
+ * Whether a refreshed token carries on the session a request was sent with. A token from before
+ * tenants names no tenant, and its refresh may name one, so a missing tenant on the sent token is
+ * not a mismatch.
+ */
+function continuesSession(sent: string, refreshed: string): boolean {
+    const sentTenant = tenantOfToken(sent);
+    return personOfToken(sent) === personOfToken(refreshed) && (sentTenant === null || sentTenant === tenantOfToken(refreshed));
+}
+
+const personChangeListeners = new Set<() => void>();
+
+/**
+ * Calls `listener` when a refresh stores a session for a different person than the one it replaced.
+ * The refresh cookie is shared by every tab on the origin, so another tab signing in as someone else
+ * is what this tab's next refresh picks up. Returns the unsubscribe.
+ */
+export function onSessionPersonChange(listener: () => void): () => void {
+    personChangeListeners.add(listener);
+    return () => {
+        personChangeListeners.delete(listener);
+    };
+}
+
 api.interceptors.request.use((config) => {
     config.baseURL = getApiUrl();
     // The refresh cookie is httpOnly and scoped to /api/auth/refresh, so it only rides along there,
@@ -149,10 +201,15 @@ function sessionMoved(tenant: string | null): boolean {
     return tenantOfToken(tokenStore.token) !== tenant;
 }
 
+/** The bearer token a request was sent with. */
+function bearerOf(config: { headers?: { Authorization?: unknown } }): string | null {
+    const header = config.headers?.Authorization;
+    return typeof header === 'string' ? header.replace(/^Bearer /, '') : null;
+}
+
 /** The tenant of the bearer token a request was sent with. */
 function tenantOfBearer(config: { headers?: { Authorization?: unknown } }): string | null {
-    const header = config.headers?.Authorization;
-    return typeof header === 'string' ? tenantOfToken(header.replace(/^Bearer /, '')) : null;
+    return tenantOfToken(bearerOf(config));
 }
 
 async function refreshAccessToken(): Promise<string | null> {
@@ -160,6 +217,8 @@ async function refreshAccessToken(): Promise<string | null> {
     // X-Tenant, so without it a refreshed token would silently revert to the default tenant and
     // lose the club the user switched into.
     const tenant = tenantOfToken(tokenStore.token);
+    let storedToken: string | null = null;
+    let personChanged = false;
     try {
         // No body and withCredentials, so the httpOnly cookie carries the refresh token. This code
         // cannot read it, which is the entire point: an XSS arriving after sign-in has nothing to
@@ -178,8 +237,13 @@ async function refreshAccessToken(): Promise<string | null> {
         // changed the token since, storing it would put the old tenant's token back under the new
         // tenant's cache.
         if (sessionMoved(tenant)) return null;
-        tokenStore.set(response.data.token);
-        return response.data.token as string;
+        const previous = tokenStore.token;
+        const refreshed = response.data.token as string;
+        tokenStore.set(refreshed);
+        // The cookie is shared across tabs, so this can be somebody else's session, and what is
+        // cached was read as the person who left.
+        personChanged = Boolean(previous) && personOfToken(previous) !== personOfToken(refreshed);
+        storedToken = refreshed;
     } catch (error) {
         if (axios.isAxiosError(error) && error.response) {
             recordContractVersion(error.response.headers?.[CONTRACT_HEADER]);
@@ -189,6 +253,18 @@ async function refreshAccessToken(): Promise<string | null> {
         tokenStore.clear();
         return null;
     }
+    // After the try, so a listener that throws is not read as a refused refresh and does not sign the
+    // tab out of a session that was just renewed.
+    if (personChanged) {
+        for (const listener of personChangeListeners) {
+            try {
+                listener();
+            } catch (error) {
+                console.error('A session change listener failed.', error);
+            }
+        }
+    }
+    return storedToken;
 }
 
 /**
@@ -285,6 +361,14 @@ api.interceptors.response.use(
             // for another one and said nothing about its token, so it gets one of its own.
             if (!token && tokenStore.token && tenantOfBearer(original) === tenantOfToken(tokenStore.token)) {
                 token = await refreshSession();
+            }
+            // The request was sent as one tenant and person and the refresh came back as another
+            // (a switch finished while it was in flight, or another tab signed someone else in).
+            // Sending it again under the new bearer would carry out an action meant for one session
+            // in the other.
+            const sentAs = bearerOf(original);
+            if (token && sentAs && !continuesSession(sentAs, token)) {
+                return Promise.reject(error);
             }
             if (token) {
                 original.headers.Authorization = `Bearer ${token}`;

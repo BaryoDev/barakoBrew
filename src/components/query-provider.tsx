@@ -1,8 +1,9 @@
 'use client';
 
 import { QueryClient, QueryClientProvider, type QueryClientConfig } from '@tanstack/react-query';
-import { useState } from 'react';
-import { useRefetchAfterTenantSwitch } from '@/hooks/use-tenants';
+import { useEffect, useState } from 'react';
+import { onSessionPersonChange } from '@/lib/api';
+import { dropCachedPersonData, useRefetchAfterTenantSwitch } from '@/hooks/use-tenants';
 
 /**
  * The console's own client. Tests build theirs here, so what they run against is the staleTime and
@@ -26,6 +27,10 @@ export default function QueryProvider({ children, client }: { children: React.Re
     // Here, above every screen: a parent's effect runs after its children's, so by the time this one
     // runs each hook that carries the tenant in its key has moved to the new key.
     useRefetchAfterTenantSwitch(queryClient);
+
+    // A refresh that lands another person's session (another tab signed in) leaves this tab's cache
+    // holding what the first person read.
+    useEffect(() => onSessionPersonChange(() => dropCachedPersonData(queryClient)), [queryClient]);
 
     return (
         <QueryClientProvider client={queryClient}>
