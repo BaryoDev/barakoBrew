@@ -18,6 +18,7 @@ moved. Which API a console works against is stated per release instead.
 
 ### Changed
 
+- The Workflow runs and Failures cards on the Overview read the run counts for the range you pick from `GET /api/workflow-runs` (barakoCMS 5.6.0 and later), with bars from its daily series and the change against the range before, and each card says where its number comes from. A card reads Unknown, with the reason when there is one, on an older core, where the route is missing or refused, or when the range reaches past the runs core keeps (by default 7 days of succeeded runs and 90 of failed ones). `SUPPORTED_CONTRACT` does not move.
 - The Overview verdict line shows only what the API says. When the API does not answer (no route, not allowed, an error), it reads "Status unknown" with a grey dot instead of a sentence the console worked out itself, and it shows nothing while the first answer is pending.
 - The tenants table lists Tenant first, then Status, and its Site mode column is now Mode. The rail's Save stays disabled until something has changed.
 - The quickstart starts console 1.16.0 by default.

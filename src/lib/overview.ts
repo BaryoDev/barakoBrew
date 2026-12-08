@@ -87,6 +87,14 @@ export function changeOver(sample: Sample, range: Range, now: number): Change | 
   const all = times(sample.rows);
   const current = all.filter((t) => t > now - range * DAY_MS && t <= now).length;
   const previous = all.filter((t) => t > now - 2 * range * DAY_MS && t <= now - range * DAY_MS).length;
+  return changeBetween(current, previous);
+}
+
+/**
+ * The wording for two counts over windows of the same length, the later one first. The windows are
+ * the caller's to get right: this only says how the second reads against the first.
+ */
+export function changeBetween(current: number, previous: number): Change {
   if (current === previous) return { text: 'No change', direction: 'flat' };
   if (previous === 0) return { text: `${current} new`, direction: 'up' };
   if (previous <= SMALL_WINDOW) {
@@ -100,6 +108,33 @@ export function changeOver(sample: Sample, range: Range, now: number): Change | 
   return percent > 0
     ? { text: `+${percent}% vs prior`, direction: 'up' }
     : { text: `−${Math.abs(percent)}% vs prior`, direction: 'down' };
+}
+
+/**
+ * Whether no run created from `since` on has been removed by the retention sweep. `retainedFrom` is
+ * the time core sends for a kind of run: what finished before it is gone, and null means nothing is
+ * removed. A time that cannot be read counts as not kept.
+ */
+export function keptSince(retainedFrom: string | null | undefined, since: number): boolean {
+  if (retainedFrom == null) return true;
+  const at = Date.parse(retainedFrom);
+  return Number.isFinite(at) && at <= since;
+}
+
+/** Days a bar of the sparkline covers for each range: 7 bars of one day, 10 of three, 15 of six. */
+export const BAR_DAYS: Record<Range, number> = { 7: 1, 30: 3, 90: 6 };
+
+/**
+ * Core's buckets as bars that each hold the same number of them, oldest first, so a flat series
+ * draws flat bars. If the buckets do not divide evenly, the oldest few that do not fill a bar are
+ * dropped: they are the edge of the range, and a short bar there would read as a drop.
+ */
+export function binBuckets(buckets: readonly number[], perBar = 1): number[] {
+  const whole = Math.floor(buckets.length / perBar) * perBar;
+  const used = buckets.slice(buckets.length - whole);
+  return Array.from({ length: whole / perBar }, (_, i) =>
+    used.slice(i * perBar, (i + 1) * perBar).reduce((sum, n) => sum + n, 0),
+  );
 }
 
 export type Tone = 'ok' | 'warn' | 'bad';

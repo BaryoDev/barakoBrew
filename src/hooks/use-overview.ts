@@ -13,11 +13,12 @@ import type { Sample } from '@/lib/overview';
 export const SAMPLE_SIZE = 100;
 
 /*
- * Missing from core: a range-windowed series. GET /api/contents/counts takes only `contentType`
- * (no `from` or `range`, no bucketed `series`), and GET /api/overview counts cover 24 hours only.
- * Until core sends per-range counts with a bucketed series, the value is the list total, and the
- * bars and the change sentence are read from this sample. They say how many sampled rows fall in
- * each slice, not how many exist, and the change is left out when the sample cannot cover two ranges.
+ * Missing from core: a range-windowed series, and a count of entries by status for a range.
+ * GET /api/contents/counts takes only `contentType` (no `from` or `range`, no bucketed `series`).
+ * So the Published and Drafts cards take the list total as the value, and their bars and change
+ * sentence are read from this sample. They say how many sampled rows fall in each slice, not how
+ * many exist, and the change is left out when the sample cannot cover two ranges. Runs are
+ * different: GET /api/workflow-runs counts a window and its series, read by `useRunWindow`.
  */
 const rowSchema = z.looseObject({ createdAt: z.string() });
 const pageSchema = paginatedSchema(rowSchema);

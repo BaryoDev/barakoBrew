@@ -1,4 +1,5 @@
 import { test, expect, type Page, type Request } from '@playwright/test';
+import { runWindowBody, type RunsAnswer } from '../src/test/run-window-fixture';
 import { authed, pageOf, stubContentTypes, stubShell } from './helpers';
 
 /**
@@ -69,6 +70,14 @@ interface Totals {
 
 const SAMPLE_SIZE = '100';
 
+/** The days a read with a window asks for: its `range`, or 90 for a `from`. */
+const daysOf = (params: URLSearchParams) => (params.has('range') ? Number.parseInt(params.get('range') as string, 10) : 90);
+
+/** What the run counts say for these totals, in a window of any length. */
+const countsOf = (totals: Totals): RunsAnswer => ({
+    current: { Succeeded: totals.runs - totals.failed - totals.partly, Failed: totals.failed, PartiallyFailed: totals.partly },
+});
+
 /**
  * Answers every route the Overview and its two destinations read. Anything not named here is a 404,
  * which is how an API without that route answers, so a screen that needs more says so by failing.
@@ -96,9 +105,15 @@ async function serve(page: Page, totals: Totals) {
     await page.route(/\/api\/workflow-runs(\?|$)/, (route) => {
         const params = new URL(route.request().url()).searchParams;
         if (params.has('changedSince')) return route.fulfill({ json: { ...pageOf([]), cursor: 'quiet' } });
+        // The Overview's cards: the counts of a window, with a series, on a page of one row.
+        if (params.has('series')) {
+            return route.fulfill({ json: runWindowBody(countsOf(totals), daysOf(params), Date.now()) });
+        }
         const status = params.get('status');
         const items = status ? RUNS.filter((r) => r.status === status) : RUNS;
-        if (params.get('pageSize') !== SAMPLE_SIZE) return route.fulfill({ json: pageOf(items) });
+        const size = params.get('pageSize');
+        // The needs-you and system strip samples read 100 rows, and the Failures link reads their totals.
+        if (size !== SAMPLE_SIZE) return route.fulfill({ json: pageOf(items) });
         const totalItems = status === 'Failed' ? totals.failed : status === 'PartiallyFailed' ? totals.partly : totals.runs;
         return route.fulfill({ json: { ...pageOf(items), totalItems } });
     });
@@ -126,12 +141,12 @@ test.describe('the stat cards lead to a filtered list', () => {
     test.beforeEach(async ({ page }) => {
         await serve(page, { published: 7, drafts: 4, runs: 20, failed: 3, partly: 1 });
         await page.goto('/');
-        // The cards read their totals before the links are trusted: Failures picks its target from them.
+        // The cards read their numbers before the links are trusted: Failures picks its target from the run totals.
         await expect(card(page, 'Published').getByTestId('stat-value')).toHaveText('7');
         await expect(card(page, 'Drafts').getByTestId('stat-value')).toHaveText('4');
         await expect(card(page, 'Workflow runs').getByTestId('stat-value')).toHaveText('20');
         await expect(card(page, 'Failures').getByTestId('stat-value')).toHaveText('4');
-        await expect(card(page, 'Failures').getByText('4 for you', { exact: true })).toBeVisible();
+        await expect(card(page, 'Failures').getByText(/^4 in 30 days/)).toBeVisible();
     });
 
     test('Published opens Entries filtered to Published', async ({ page }) => {
@@ -194,7 +209,7 @@ test('Failures opens runs filtered to Partly failed when that is the larger coun
     await serve(page, { published: 7, drafts: 4, runs: 20, failed: 1, partly: 4 });
     await page.goto('/');
     await expect(card(page, 'Failures').getByTestId('stat-value')).toHaveText('5');
-    await expect(card(page, 'Failures').getByText('5 for you', { exact: true })).toBeVisible();
+    await expect(card(page, 'Failures').getByText(/^5 in 30 days/)).toBeVisible();
 
     const asked = page.waitForRequest(listRequest('/api/workflow-runs', '25'));
     await card(page, 'Failures').click();
@@ -246,4 +261,72 @@ test.describe('the verdict line and the blocks that read GET /api/overview', () 
         await expect(page.getByRole('status').filter({ hasText: 'Status unknown' })).toHaveCount(0);
         await expect(page.getByRole('heading', { name: 'Today at a glance' })).toBeVisible();
     });
+});
+
+test.describe('the Workflow runs and Failures cards read the run counts of the range', () => {
+    const TOTALS: Totals = { published: 7, drafts: 4, runs: 20, failed: 0, partly: 0 };
+
+    test('a new range asks for its window again and the two cards show its numbers', async ({ page }) => {
+        await serve(page, TOTALS);
+        const byRange: Record<string, RunsAnswer> = {
+            '7d': { current: { Succeeded: 19, Failed: 2 }, previous: { Failed: 1 } },
+            '30d': { current: { Succeeded: 17, Failed: 5 }, previous: { Failed: 3 } },
+        };
+        await page.route(/\/api\/workflow-runs\?.*series=/, (route) => {
+            const params = new URL(route.request().url()).searchParams;
+            const answer = byRange[`${params.get('range')}`];
+            return route.fulfill({ json: runWindowBody(answer, daysOf(params), Date.now()) });
+        });
+        await page.goto('/');
+
+        // The Overview opens on 30 days.
+        await expect(card(page, 'Failures').getByTestId('stat-value')).toHaveText('5');
+        await expect(card(page, 'Failures').getByText('5 in 30 days, 2 more', { exact: true })).toBeVisible();
+        await expect(card(page, 'Workflow runs').getByTestId('stat-value')).toHaveText('22');
+
+        const asked = page.waitForRequest((request) => request.url().includes('series=day') && request.url().includes('range=7d'));
+        await page.getByRole('group', { name: 'Range' }).getByRole('button', { name: '7 days' }).click();
+        await asked;
+        await expect(card(page, 'Failures').getByTestId('stat-value')).toHaveText('2');
+        await expect(card(page, 'Failures').getByText('2 in 7 days, 1 more', { exact: true })).toBeVisible();
+        await expect(card(page, 'Workflow runs').getByTestId('stat-value')).toHaveText('21');
+        // The list cards keep their totals.
+        await expect(card(page, 'Published').getByTestId('stat-value')).toHaveText('7');
+    });
+
+    test('each of the two says where its number comes from', async ({ page }) => {
+        await serve(page, TOTALS);
+        await page.goto('/');
+
+        await expect(card(page, 'Failures').getByTestId('stat-value')).toHaveText('0');
+        await expect(card(page, 'Workflow runs')).toHaveAttribute('title', /run counts for the last 30 days/);
+        await expect(card(page, 'Failures')).toHaveAttribute('title', /Failed plus Partly failed/);
+        await expect(card(page, 'Published')).toHaveAttribute('title', /entries list/);
+    });
+
+    test('a core that counts every run, not a window, shows both as unknown', async ({ page }) => {
+        await serve(page, TOTALS);
+        await page.route(/\/api\/workflow-runs\?.*series=/, (route) =>
+            route.fulfill({ json: { ...runWindowBody(countsOf(TOTALS), 30, Date.now()), window: undefined, previousStatusCounts: undefined } })
+        );
+        await page.goto('/');
+
+        await expect(card(page, 'Workflow runs').getByText('Unknown', { exact: true })).toBeVisible();
+        await expect(card(page, 'Failures').getByText('Unknown', { exact: true })).toBeVisible();
+        await expect(card(page, 'Published').getByTestId('stat-value')).toHaveText('7');
+        await expect(page.locator('[data-sonner-toast]')).toHaveCount(0);
+    });
+
+    for (const status of [404, 403, 500]) {
+        test(`a ${status} from the run counts shows both as unknown, with no toast`, async ({ page }) => {
+            await serve(page, TOTALS);
+            await page.route(/\/api\/workflow-runs\?.*series=/, (route) => route.fulfill({ status, json: {} }));
+            await page.goto('/');
+
+            await expect(card(page, 'Workflow runs').getByText('Unknown', { exact: true })).toBeVisible();
+            await expect(card(page, 'Failures').getByText('Unknown', { exact: true })).toBeVisible();
+            await expect(card(page, 'Drafts').getByTestId('stat-value')).toHaveText('4');
+            await expect(page.locator('[data-sonner-toast]')).toHaveCount(0);
+        });
+    }
 });
