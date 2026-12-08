@@ -155,6 +155,91 @@ test('a domain another tenant holds is refused inline with the API sentence', as
     expect(puts[0]).toMatchObject({ Name: 'Baryo', IsActive: true, Domains: ['baryo.dev', 'rckoronadal.org'] });
 });
 
+const MODE_SITE_TYPE = {
+    ...SITE_TYPE,
+    fields: [
+        ...SITE_TYPE.fields,
+        {
+            name: 'Mode',
+            displayName: 'Site mode',
+            type: 'choice',
+            isRequired: false,
+            options: ['Live', 'Holding', 'Private'].map((value) => ({ value, label: value })),
+        },
+    ],
+};
+
+// The mock session is in the default tenant (the tenant claim of the token in helpers.ts).
+test('the tenant rail changes the site mode and the mail sender of the tenant the session is in', async ({ page }) => {
+    const tenant = { id: 't1', slug: 'default', name: 'Default site', status: 'Active', isActive: true, domains: ['default.example'], siteMode: 'Live' };
+    const writes: { url: string; tenant: string | undefined; body: unknown }[] = [];
+    await stubContentTypes(page, [ARTICLE, MODE_SITE_TYPE]);
+    await page.route(/\/api\/tenants(\?|$)/, (r) => r.fulfill({ json: pageOf([tenant]) }));
+    await page.route('**/api/tenants/members**', (r) => r.fulfill({ json: pageOf([]) }));
+    await page.route(/\/api\/contents(\?|$)/, (r) => {
+        const type = new URL(r.request().url()).searchParams.get('contentType');
+        return r.fulfill({ json: pageOf(type === 'site' ? [siteEntry({ Name: 'Default site', Mode: 'Live' })] : []) });
+    });
+    await page.route(`**/api/contents/${ID}`, (r) => {
+        if (r.request().method() === 'PUT') {
+            writes.push({ url: r.request().url(), tenant: r.request().headers()['x-tenant'], body: r.request().postDataJSON() });
+            return r.fulfill({ json: { id: ID, version: 4 } });
+        }
+        return r.fulfill({ json: siteEntry({ Name: 'Default site', Mode: 'Live' }) });
+    });
+    await page.route(/\/api\/tenant-settings\/email(\?|$)/, (r) => {
+        if (r.request().method() === 'PUT') {
+            const body = r.request().postDataJSON() as { fromAddress: string };
+            writes.push({ url: r.request().url(), tenant: r.request().headers()['x-tenant'], body });
+            return r.fulfill({ json: { tenant: 'default', apiKeySet: false, fromAddress: body.fromAddress } });
+        }
+        return r.fulfill({ json: { tenant: 'default', apiKeySet: false, fromAddress: '' } });
+    });
+
+    await page.goto('/tenants');
+    await page.getByRole('button', { name: /^Default site/ }).click();
+    const rail = page.getByRole('dialog');
+
+    await rail.getByRole('radio', { name: 'Holding' }).click();
+    await rail.getByRole('textbox', { name: 'From address' }).fill('hello@default.example');
+    await rail.getByRole('button', { name: 'Save', exact: true }).click();
+
+    await expect.poll(() => writes.length).toBe(2);
+    expect(writes.map((w) => w.tenant)).toEqual(['default', 'default']);
+    expect(writes[0].url).toContain(`/api/contents/${ID}`);
+    expect(writes[0].body).toMatchObject({ id: ID, version: 3, data: { Name: 'Default site', Mode: 'Holding' } });
+    expect(writes[1].url).toContain('/api/tenant-settings/email');
+    expect(writes[1].body).toEqual({ fromAddress: 'hello@default.example' });
+});
+
+test("another tenant's rail shows the mode and the sender read only, and asks for neither", async ({ page }) => {
+    const tenant = { id: 't2', slug: 'baryo', name: 'Baryo', status: 'Active', isActive: true, domains: ['baryo.dev'], siteMode: 'Holding' };
+    const asked: string[] = [];
+    await stubContentTypes(page, [ARTICLE, MODE_SITE_TYPE]);
+    await page.route(/\/api\/tenants(\?|$)/, (r) => r.fulfill({ json: pageOf([tenant]) }));
+    await page.route('**/api/tenants/members**', (r) => r.fulfill({ json: pageOf([]) }));
+    // The API refuses these for a tenant other than the session's. The rail must not ask. The sidebar
+    // counts entries with GET /api/contents?page=1&pageSize=1 (use-nav-metrics.ts), which names no
+    // content type, so only what the rail itself reads is recorded: the site type's list, an entry by
+    // id, and the sender.
+    await page.route(/\/api\/(contents|tenant-settings\/email)(\/|\?|$)/, (r) => {
+        const url = new URL(r.request().url());
+        const railList = url.pathname === '/api/contents' && url.searchParams.get('contentType') === 'site';
+        const railRead = url.pathname !== '/api/contents' && url.pathname.startsWith('/api/contents/');
+        if (railList || railRead || url.pathname === '/api/tenant-settings/email') asked.push(url.pathname + url.search);
+        return r.fulfill({ status: 403, json: { statusCode: 403, message: 'Forbidden' } });
+    });
+
+    await page.goto('/tenants');
+    await page.getByRole('button', { name: /^Baryo/ }).click();
+    const rail = page.getByRole('dialog');
+
+    await expect(rail.getByText('Only a session in this tenant can change the site mode. Switch to this tenant first.')).toBeVisible();
+    await expect(rail.getByText('Only a session in this tenant can change the mail sender. Switch to this tenant first.')).toBeVisible();
+    await expect(rail.getByTestId('site-mode')).toHaveText('Holding');
+    expect(asked).toEqual([]);
+});
+
 const THEMED_SITE_TYPE = {
     ...SITE_TYPE,
     fields: [

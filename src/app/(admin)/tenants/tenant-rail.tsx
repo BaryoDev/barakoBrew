@@ -1,7 +1,6 @@
 'use client';
 
-import { useState } from 'react';
-import Link from 'next/link';
+import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
 import { Button } from '@/components/ui/button';
@@ -14,13 +13,18 @@ import {
   domainClash,
   domainProblems,
   useCreateTenant,
+  useCurrentTenant,
   useUpdateTenant,
   useVerifyDomain,
   TENANT_STATUSES,
   type Tenant,
   type TenantStatus,
 } from '@/hooks/use-tenants';
-import { apiErrorMessage } from '@/lib/api';
+import { useTenantEmail, useSaveTenantEmail } from '@/hooks/use-tenant-email';
+import { useTenantSiteEntry, useSaveTenantSiteMode } from '@/hooks/use-tenant-site-mode';
+import { apiErrorMessage, isConflict } from '@/lib/api';
+import { SITE_MODE_FIELD, modeLabel, readMode, sameMode } from '@/lib/site-mode';
+import { MailSenderCard, SiteModeBlock, sectionLabel } from './tenant-rail-site-mail';
 
 // The format mirrors the server (TenantHandles): 3-40 chars, lowercase alphanumerics + hyphens,
 // no leading/trailing hyphen. The server also refuses the reserved names below, which would collide
@@ -45,12 +49,6 @@ const STATUS_NOTES: Record<TenantStatus, string> = {
   Suspended:
     'Delivery answers 404 and authoring 403. No token or key is honoured. Scheduled work waits until the tenant is Active again.',
   Archived: 'Refused exactly as Suspended is. The data is kept.',
-};
-
-const SITE_MODE_NOTES: Record<string, string> = {
-  Live: 'The public site is served.',
-  Holding: 'Visitors see the holding page.',
-  Private: 'The public route answers 404.',
 };
 
 const SIGN_UP_NOTES: Record<string, string> = {
@@ -93,15 +91,51 @@ function slugFrom(name: string): string {
     .slice(0, 40);
 }
 
+type Part = 'tenant' | 'site' | 'sender';
+
+const PART_NAMES: Record<Part, string> = { tenant: 'Tenant', site: 'Site mode', sender: 'Mail sender' };
+
+/** What a save that did not finish says: which parts landed, which one failed and why, which were never sent. */
+interface SaveReport {
+  saved: Part[];
+  failed: Part;
+  message: string;
+  /** The words are already shown under the field that caused them. */
+  inline: boolean;
+  notSent: Part[];
+}
+
+/** What a refused write says when the API gave no words of its own. */
+const FALLBACKS: Record<Part, string> = {
+  tenant: 'Could not save the tenant.',
+  site: 'Could not save the site mode.',
+  sender: 'Could not save the mail sender.',
+};
+
+const names = (parts: Part[]) => parts.map((p) => PART_NAMES[p]).join(', ');
+
+function sameList(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((x, i) => x === b[i]);
+}
+
 function Body({ tenant, onClose, onPending }: { tenant: Tenant | null; onClose: () => void; onPending: (p: boolean) => void }) {
   const isNew = tenant === null;
+  const handle = tenant?.slug ?? '';
   const create = useCreateTenant();
   const update = useUpdateTenant();
   const verify = useVerifyDomain();
+  const saveSender = useSaveTenantEmail();
+  const saveMode = useSaveTenantSiteMode();
+  // The API reads the tenant for the site entry and the sender from the session. For any other
+  // tenant it would refuse both, so nothing is asked and the rail shows them read only.
+  const sessionTenant = useCurrentTenant();
+  const inSession = !isNew && sessionTenant === handle;
+  const site = useTenantSiteEntry(handle, inSession);
+  const email = useTenantEmail(handle, inSession);
 
   const readStatus = tenant ? tenantStatus(tenant) : 'Active';
   const [name, setName] = useState(tenant?.name ?? '');
-  const [handle, setHandle] = useState('');
+  const [handleInput, setHandleInput] = useState('');
   const [handleEdited, setHandleEdited] = useState(false);
   const [status, setStatus] = useState<TenantStatus>(readStatus);
   const [signUp, setSignUp] = useState<string | null>(isNew ? 'NotSet' : (tenant?.signUp ?? null));
@@ -109,15 +143,48 @@ function Body({ tenant, onClose, onPending }: { tenant: Tenant | null; onClose: 
   const [newDomain, setNewDomain] = useState('');
   const [clash, setClash] = useState<string | null>(null);
   const [verifying, setVerifying] = useState<string | null>(null);
+  // What the tenant part of the form is compared with. It moves to what was written when the tenant
+  // write lands, so a save that only half worked does not send that part again.
+  const [base, setBase] = useState({
+    name: tenant?.name ?? '',
+    status: readStatus,
+    signUp: tenant?.signUp ?? null,
+    domains: tenant?.domains ?? [],
+  });
+  const [modeDraft, setModeDraft] = useState<string | null>(null);
+  const [senderDraft, setSenderDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [report, setReport] = useState<SaveReport | null>(null);
+  const failureRef = useRef<HTMLParagraphElement>(null);
+  // A failed save leaves focus on the button that was pressed, which is disabled while it runs.
+  useEffect(() => {
+    if (report) failureRef.current?.focus();
+  }, [report]);
 
-  const shownHandle = isNew ? (handleEdited ? handle : slugFrom(name)) : tenant.slug;
+  const shownHandle = isNew ? (handleEdited ? handleInput : slugFrom(name)) : tenant.slug;
   const handleFormatOk = HANDLE_RE.test(shownHandle);
   const handleReserved = isNew && isReservedHandle(shownHandle);
   const handleValid = handleFormatOk && !handleReserved;
-  const pending = create.isPending || update.isPending;
+  const pending = saving || create.isPending;
   const problems = domainProblems(domains);
-  const canSave = name.trim().length > 0 && (!isNew || handleValid) && problems.length === 0 && !pending;
   const reported = tenant?.domains !== undefined || isNew;
+
+  const storedSender = email.data?.kind === 'ready' ? email.data.settings.fromAddress : null;
+  const tenantDirty =
+    !isNew &&
+    (name.trim() !== base.name ||
+      status !== base.status ||
+      (signUp ?? null) !== base.signUp ||
+      !sameList(domains, base.domains));
+  const siteDirty =
+    site.kind === 'entry' && modeDraft !== null && !sameMode(modeDraft, readMode(site.entry.data[SITE_MODE_FIELD]));
+  const senderDirty = storedSender !== null && senderDraft !== null && senderDraft.trim() !== storedSender;
+  const canSave =
+    name.trim().length > 0 &&
+    (!isNew || handleValid) &&
+    problems.length === 0 &&
+    !pending &&
+    (isNew || tenantDirty || siteDirty || senderDirty);
 
   function addDomain() {
     const d = newDomain.trim().toLowerCase();
@@ -142,42 +209,110 @@ function Body({ tenant, onClose, onPending }: { tenant: Tenant | null; onClose: 
     }
   }
 
+  /**
+   * Up to three writes, one after another, each only when its part changed. They can half succeed,
+   * so the first one that fails stops the rest and the report says which landed, which failed and
+   * which were never sent. Nothing is retried here.
+   *
+   * The tenant write goes last when it switches an Active tenant off. A suspended or archived
+   * tenant refuses every request that names it, so the site mode and the sender have to land
+   * first. In every other case it goes first, because reactivating a tenant is what lets the
+   * other two through.
+   */
+  async function saveExisting(current: Tenant) {
+    const input = {
+      name,
+      status,
+      signUp,
+      legacyFlag: current.status === undefined,
+      signUpRoleId: signUp === 'Open' ? current.signUpRoleId : null,
+      domains: current.domains === undefined ? [] : domains,
+    };
+    const others: Part[] = [...(siteDirty ? (['site'] as const) : []), ...(senderDirty ? (['sender'] as const) : [])];
+    const switchesOff = status !== 'Active' && base.status === 'Active';
+    const order: Part[] = !tenantDirty ? others : switchesOff ? [...others, 'tenant'] : ['tenant', ...others];
+
+    const writes: Record<Part, () => Promise<void>> = {
+      tenant: async () => {
+        await update.mutateAsync({ slug: current.slug, input });
+        setBase({ name: name.trim(), status, signUp: signUp ?? null, domains: input.domains.slice() });
+      },
+      site: async () => {
+        if (site.kind !== 'entry' || modeDraft === null) return;
+        await saveMode.mutateAsync({ handle: current.slug, entry: site.entry, mode: modeDraft });
+        setModeDraft(null);
+      },
+      sender: async () => {
+        await saveSender.mutateAsync({ handle: current.slug, fromAddress: (senderDraft ?? '').trim() });
+        setSenderDraft(null);
+      },
+    };
+
+    const saved: Part[] = [];
+    for (const [i, part] of order.entries()) {
+      try {
+        await writes[part]();
+        saved.push(part);
+      } catch (err) {
+        const clashMessage = part === 'tenant' ? domainClash(err) : null;
+        if (clashMessage) setClash(clashMessage);
+        const message =
+          clashMessage ??
+          (part === 'site' && isConflict(err)
+            ? 'Someone else changed the site entry. It was read again, so check the mode and save again.'
+            : apiErrorMessage(err, FALLBACKS[part]));
+        // The words are announced once, in the report. A domain clash is also shown under Domains.
+        setReport({
+          saved,
+          failed: part,
+          message: clashMessage ? 'See the domain error above.' : message,
+          inline: clashMessage !== null,
+          notSent: order.slice(i + 1),
+        });
+        return;
+      }
+    }
+    toast.success(`Saved ${name.trim()}`);
+    onClose();
+  }
+
   async function save(e: React.FormEvent) {
     e.preventDefault();
     if (!canSave) return;
     setClash(null);
+    setReport(null);
+    setSaving(true);
     onPending(true);
-    const input = {
-      name,
-      status,
-      // A new tenant starts NotSet on the server, so the create does not name it.
-      signUp: isNew && signUp === 'NotSet' ? null : signUp,
-      legacyFlag: tenant ? tenant.status === undefined : false,
-      signUpRoleId: signUp === 'Open' ? tenant?.signUpRoleId : null,
-      domains: reported ? domains : [],
-    };
     try {
-      if (isNew) {
-        await create.mutateAsync({ ...input, handle: shownHandle });
+      if (!tenant) {
+        await create.mutateAsync({
+          name,
+          status,
+          // A new tenant starts NotSet on the server, so the create does not name it.
+          signUp: signUp === 'NotSet' ? null : signUp,
+          legacyFlag: false,
+          signUpRoleId: signUp === 'Open' ? undefined : null,
+          domains,
+          handle: shownHandle,
+        });
         toast.success(`Tenant "${name.trim()}" created`, {
           description: 'You were added as an admin member, so you can switch to it right away.',
         });
+        onClose();
       } else {
-        await update.mutateAsync({ slug: tenant.slug, input: { ...input, domains: tenant.domains === undefined ? [] : domains } });
-        toast.success(`Saved ${name.trim()}`);
+        await saveExisting(tenant);
       }
-      onClose();
     } catch (err) {
       const message = domainClash(err);
       if (message) setClash(message);
-      else toast.error(apiErrorMessage(err, isNew ? 'Could not create the tenant.' : 'Could not save the tenant.'));
+      else toast.error(apiErrorMessage(err, 'Could not create the tenant.'));
     } finally {
+      setSaving(false);
       onPending(false);
     }
   }
 
   const signUpOptions = ['NotSet', 'Closed', 'InviteOnly', ...(tenant?.signUp === 'Open' ? ['Open'] : [])];
-  const siteMode = tenant?.siteMode ?? null;
 
   return (
     <form onSubmit={save} className="grid h-full grid-rows-[auto_1fr_auto]">
@@ -210,7 +345,7 @@ function Body({ tenant, onClose, onPending }: { tenant: Tenant | null; onClose: 
             readOnly={!isNew}
             onChange={(e) => {
               setHandleEdited(true);
-              setHandle(e.target.value.toLowerCase());
+              setHandleInput(e.target.value.toLowerCase());
             }}
             placeholder="acme"
             aria-invalid={isNew && shownHandle.length > 0 && !handleValid ? true : undefined}
@@ -225,7 +360,7 @@ function Body({ tenant, onClose, onPending }: { tenant: Tenant | null; onClose: 
         </div>
 
         <fieldset className="grid gap-2">
-          <legend className="text-secondary-foreground mb-1 text-[13px] font-semibold">Status</legend>
+          <legend className={`${sectionLabel} mb-1`}>Status</legend>
           <div className="grid gap-2">
             {TENANT_STATUSES.map((s) => (
               <label
@@ -253,37 +388,32 @@ function Body({ tenant, onClose, onPending }: { tenant: Tenant | null; onClose: 
         </fieldset>
 
         {!isNew && (
-          <div className="grid gap-1.5">
-            <span className="text-secondary-foreground text-[13px] font-semibold">Site mode</span>
-            <div className="flex items-center gap-2">
-              <span className={mono} data-testid="site-mode">
-                {orDash(siteMode)}
-              </span>
-              <Link href="/site" className="text-primary text-xs font-semibold underline-offset-2 hover:underline">
-                Change in Site settings
-              </Link>
-            </div>
-            <p className="text-muted-foreground text-xs">
-              {siteMode ? (SITE_MODE_NOTES[siteMode] ?? '') : 'This tenant has no site mode yet.'} This page cannot set it.
-            </p>
-          </div>
+          <SiteModeBlock
+            inSession={inSession}
+            listedMode={tenant.siteMode ?? null}
+            listedLabel={orDash(tenant.siteMode ? modeLabel(tenant.siteMode) : null)}
+            state={site}
+            draft={modeDraft}
+            onDraft={setModeDraft}
+          />
         )}
 
         <div className="grid gap-2">
-          <span className="text-secondary-foreground text-[13px] font-semibold">Domains</span>
+          <span className={sectionLabel}>Domains</span>
           {!reported ? (
             <p className="text-muted-foreground text-xs">Not reported by this API.</p>
           ) : (
             <>
               {domains.length === 0 && <p className="text-muted-foreground text-xs">None. Add a host the tenant answers on.</p>}
               <ul className="grid gap-1.5">
-                {domains.map((d) => {
+                {domains.map((d, index) => {
                   const state = tenant?.domainStates?.find((s) => s.domain === d);
                   const saved = tenant?.domains?.includes(d) ?? false;
                   return (
                     <li key={d} className="border-border grid gap-1.5 rounded-[10px] border px-3 py-2">
                       <div className="flex items-center gap-2">
                         <span className={`${mono} flex-1 truncate`}>{d}</span>
+                        {saved && index === 0 && <StatusBadge tone="accent">Primary</StatusBadge>}
                         {!saved ? (
                           <StatusBadge tone="subtle">Unsaved</StatusBadge>
                         ) : state?.status === 'Verified' ? (
@@ -299,7 +429,7 @@ function Body({ tenant, onClose, onPending }: { tenant: Tenant | null; onClose: 
                             disabled={verifying !== null}
                             onClick={() => void checkDomain(d)}
                           >
-                            {verifying === d ? 'Checking…' : 'Verify'}
+                            {verifying === d ? 'Checking...' : 'Verify'}
                             <span className="sr-only"> {d}</span>
                           </Button>
                         )}
@@ -349,8 +479,19 @@ function Body({ tenant, onClose, onPending }: { tenant: Tenant | null; onClose: 
           )}
         </div>
 
+        {!isNew && (
+          <MailSenderCard
+            inSession={inSession}
+            state={email.data}
+            failed={email.isError && !email.data}
+            retry={() => void email.refetch()}
+            value={senderDraft ?? storedSender ?? ''}
+            onChange={setSenderDraft}
+          />
+        )}
+
         <div className="grid gap-2">
-          <span className="text-secondary-foreground text-[13px] font-semibold" id="tenant-signup-label">
+          <span className={sectionLabel} id="tenant-signup-label">
             Sign-up policy
           </span>
           <SegmentedControl aria-labelledby="tenant-signup-label" value={signUp ?? undefined} onValueChange={setSignUp}>
@@ -364,16 +505,36 @@ function Body({ tenant, onClose, onPending }: { tenant: Tenant | null; onClose: 
         </div>
       </div>
 
-      <div className="border-border flex items-center gap-2 border-t px-5 py-3.5">
-        <span className="text-muted-foreground flex-1 font-mono text-[11px]">
-          {isNew ? 'POST /api/tenants' : `PUT /api/tenants/${tenant.slug}`}
-        </span>
-        <Button type="button" variant="outline" onClick={onClose} disabled={pending}>
-          Cancel
-        </Button>
-        <Button type="submit" variant={status !== 'Active' && (isNew || status !== readStatus) ? 'destructive' : 'default'} disabled={!canSave}>
-          {pending ? 'Saving…' : saveLabel(isNew, isNew ? undefined : readStatus, status)}
-        </Button>
+      <div className="border-border grid gap-2 border-t px-5 py-3.5">
+        {report && (
+          <div data-testid="save-report" className="text-xs leading-normal">
+            {report.saved.length > 0 && <p className="text-muted-foreground">Saved: {names(report.saved)}.</p>}
+            <p
+              ref={failureRef}
+              tabIndex={-1}
+              role={report.inline ? undefined : 'alert'}
+              className="text-destructive outline-none"
+            >
+              Not saved: {PART_NAMES[report.failed]}. {report.message}
+            </p>
+            {report.notSent.length > 0 && <p className="text-muted-foreground">Not sent yet: {names(report.notSent)}.</p>}
+          </div>
+        )}
+        <div className="flex items-center gap-2">
+          <span className="text-muted-foreground flex-1 font-mono text-[11px]">
+            {isNew ? 'POST /api/tenants' : `PUT /api/tenants/${tenant.slug}`}
+          </span>
+          <Button type="button" variant="outline" onClick={onClose} disabled={pending}>
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            variant={status !== 'Active' && (isNew || status !== base.status) ? 'destructive' : 'default'}
+            disabled={!canSave}
+          >
+            {pending ? 'Saving...' : saveLabel(isNew, isNew ? undefined : base.status, status)}
+          </Button>
+        </div>
       </div>
     </form>
   );

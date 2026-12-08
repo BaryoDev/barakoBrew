@@ -98,6 +98,71 @@ describe('the Tenants screen', () => {
         ]);
     });
 
+    it('shows each tenant as an initial tile and its site mode as a chip', async () => {
+        session.user.roles = ['SuperAdmin'];
+        const fallback = vi.mocked(api.get).getMockImplementation()!;
+        vi.mocked(api.get).mockImplementation(async (url: string, ...rest: unknown[]) => {
+            if (url === '/api/tenants') {
+                return page([
+                    TENANT,
+                    { ...TENANT, id: 't-3', slug: 'east', name: 'East Side club', siteMode: 'Holding' },
+                    { ...TENANT, id: 't-4', slug: 'west', name: 'West', siteMode: 'Private' },
+                ]);
+            }
+            return (fallback as (u: string, ...r: unknown[]) => unknown)(url, ...rest);
+        });
+        await renderPage();
+
+        const row = (name: string) => screen.getByText(name).closest('tr')!;
+        // Capitals from the first two words, and the first letter alone for a one word name.
+        expect(within(row('North club')).getByTestId('tenant-tile')).toHaveTextContent('NC');
+        expect(within(row('East Side club')).getByTestId('tenant-tile')).toHaveTextContent('ES');
+        expect(within(row('West')).getByTestId('tenant-tile')).toHaveTextContent('W');
+        expect(within(row('North club')).getByText('Live')).toBeInTheDocument();
+        expect(within(row('East Side club')).getByText('Holding')).toBeInTheDocument();
+        expect(within(row('West')).getByText('Private')).toBeInTheDocument();
+        // Tenant first, as drawn, and the column is called Mode.
+        const headers = screen.getAllByRole('columnheader').map((h) => h.textContent);
+        expect(headers.slice(0, 3)).toEqual(['Tenant', 'Status', 'Mode']);
+    });
+
+    it('takes the initial from a whole character, and skips a bracket or a symbol', async () => {
+        session.user.roles = ['SuperAdmin'];
+        const fallback = vi.mocked(api.get).getMockImplementation()!;
+        vi.mocked(api.get).mockImplementation(async (url: string, ...rest: unknown[]) => {
+            if (url === '/api/tenants') {
+                return page([
+                    { ...TENANT, name: '(Acme) \u{1F600} Club' },
+                    // A mathematical capital is one character made of a surrogate pair.
+                    { ...TENANT, id: 't-3', slug: 'astro', name: '\u{1D4D0}stro Nova' },
+                    { ...TENANT, id: 't-4', slug: 'plain', name: '!!!' },
+                ]);
+            }
+            return (fallback as (u: string, ...r: unknown[]) => unknown)(url, ...rest);
+        });
+        await renderPage();
+
+        const tile = (name: string) => within(screen.getByText(name).closest('tr')!).getByTestId('tenant-tile');
+        expect(tile('(Acme) \u{1F600} Club')).toHaveTextContent(/^AC$/);
+        expect(tile('\u{1D4D0}stro Nova')).toHaveTextContent(/^\u{1D4D0}N$/u);
+        // No word starts with a letter or digit, so the handle gives it.
+        expect(tile('!!!')).toHaveTextContent(/^P$/);
+    });
+
+    it('labels a stored lowercase mode as the Site screen does', async () => {
+        session.user.roles = ['SuperAdmin'];
+        const fallback = vi.mocked(api.get).getMockImplementation()!;
+        vi.mocked(api.get).mockImplementation(async (url: string, ...rest: unknown[]) => {
+            if (url === '/api/tenants') return page([{ ...TENANT, siteMode: 'private' }]);
+            return (fallback as (u: string, ...r: unknown[]) => unknown)(url, ...rest);
+        });
+        await renderPage();
+
+        const row = screen.getByText('North club').closest('tr')!;
+        expect(within(row).getByText('Private')).toBeInTheDocument();
+        expect(within(row).queryByText('private')).not.toBeInTheDocument();
+    });
+
     it('opens the tenant in a rail when its row is clicked', async () => {
         session.user.roles = ['SuperAdmin'];
         await renderPage();

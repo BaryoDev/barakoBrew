@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { IconPlus, IconServer } from '@/components/icons';
 import { TenantMembers } from '@/components/tenant-members';
+import { HOLDING, LIVE, PRIVATE, modeLabel, sameMode } from '@/lib/site-mode';
 import { TenantRail, orDash } from './tenant-rail';
 
 const SIGN_UP_LABELS: Record<string, string> = {
@@ -24,6 +25,30 @@ const SIGN_UP_LABELS: Record<string, string> = {
 function statusTone(t: Tenant) {
   if (t.status === 'Archived') return 'muted' as const;
   return t.isActive ? ('success' as const) : ('warning' as const);
+}
+
+/** The mode as a chip, labelled as the Site screen labels it. A mode the console has no tone for shows as stored. */
+function ModeChip({ mode }: { mode: string | null | undefined }) {
+  if (!mode) return <>{orDash(mode)}</>;
+  const tone = sameMode(mode, LIVE) ? 'success' : sameMode(mode, HOLDING) ? 'warning' : sameMode(mode, PRIVATE) ? 'accent' : 'muted';
+  return <StatusBadge tone={tone}>{modeLabel(mode)}</StatusBadge>;
+}
+
+/** The first letter or digit of a word, whole: a character outside the basic plane is one, not half a pair. */
+function firstCharacter(word: string): string | undefined {
+  return Array.from(word).find((c) => /[\p{L}\p{N}]/u.test(c));
+}
+
+/** Up to two capitals, one from each of the first two words of the name, else the first of the handle. */
+function initials(name: string, slug: string): string {
+  const letters = name
+    .split(/[\s·]+/)
+    .map(firstCharacter)
+    .filter((c): c is string => c !== undefined)
+    .slice(0, 2)
+    .join('')
+    .toUpperCase();
+  return letters || firstCharacter(slug)?.toUpperCase() || '?';
 }
 
 export default function TenantsPage() {
@@ -75,9 +100,9 @@ export default function TenantsPage() {
           <Table>
             <TableHeader>
               <TableRow className="bg-secondary hover:bg-secondary">
-                <TableHead>Status</TableHead>
                 <TableHead>Tenant</TableHead>
-                <TableHead>Site mode</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead>Mode</TableHead>
                 <TableHead>Sign-up</TableHead>
                 <TableHead>Domains</TableHead>
                 <TableHead className="text-right">Members</TableHead>
@@ -87,24 +112,35 @@ export default function TenantsPage() {
               {tenants.map((t) => (
                 <TableRow key={t.id} className="h-11 cursor-pointer" onClick={() => open(t.slug)}>
                   <TableCell className="py-0">
-                    <StatusBadge tone={statusTone(t)} dot>
-                      {tenantStatusLabel(t)}
-                    </StatusBadge>
-                  </TableCell>
-                  <TableCell className="py-0">
                     <button
                       type="button"
-                      className="grid text-left leading-tight"
+                      className="flex items-center gap-2.5 text-left leading-tight"
                       onClick={(e) => {
                         e.stopPropagation();
                         open(t.slug);
                       }}
                     >
-                      <span className="font-medium">{t.name}</span>
-                      <span className="text-muted-foreground font-mono text-[11px]">{t.slug}</span>
+                      <span
+                        aria-hidden
+                        data-testid="tenant-tile"
+                        className="bg-accent text-accent-foreground grid size-[26px] shrink-0 place-items-center rounded-[7px] font-mono text-[10.5px]"
+                      >
+                        {initials(t.name, t.slug)}
+                      </span>
+                      <span className="grid">
+                        <span className="font-medium">{t.name}</span>
+                        <span className="text-muted-foreground font-mono text-[11px]">{t.slug}</span>
+                      </span>
                     </button>
                   </TableCell>
-                  <TableCell className="py-0 text-xs">{orDash(t.siteMode)}</TableCell>
+                  <TableCell className="py-0">
+                    <StatusBadge tone={statusTone(t)} dot>
+                      {tenantStatusLabel(t)}
+                    </StatusBadge>
+                  </TableCell>
+                  <TableCell className="py-0 text-xs">
+                    <ModeChip mode={t.siteMode} />
+                  </TableCell>
                   <TableCell className="py-0 text-xs">
                     {t.signUp ? (SIGN_UP_LABELS[t.signUp] ?? t.signUp) : orDash(null)}
                   </TableCell>
