@@ -1,6 +1,6 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import React, { type ReactNode } from 'react';
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 /**
@@ -19,8 +19,8 @@ vi.mock('@/lib/api', async () => {
     return { ...actual, api: { get: vi.fn(), post: vi.fn(), delete: vi.fn() } };
 });
 
-const { api } = await import('@/lib/api');
-const { useQueryPreview, useSaveQuery, useDeleteQuery } = await import('./use-queries');
+const { api, tokenStore } = await import('@/lib/api');
+const { useQueryDefinitions, useQueryPreview, useSaveQuery, useDeleteQuery } = await import('./use-queries');
 
 const SLUG = 'active-subscribers';
 
@@ -76,6 +76,7 @@ const respond: Responder = async (url) =>
 
 beforeEach(() => {
     rows = [BEFORE];
+    vi.mocked(api.get).mockReset();
     vi.mocked(api.post).mockReset();
     vi.mocked(api.delete).mockReset();
     vi.mocked(api.post).mockImplementation(respond as typeof api.post);
@@ -148,5 +149,34 @@ describe('the preview cache after a delete', () => {
         const second = renderHook(() => useQueryPreview(SLUG), { wrapper });
         await waitFor(() => expect(previewCalls()).toBe(2), { timeout: 2000 });
         await waitFor(() => expect(second.result.current.data?.rows).toEqual([AFTER]));
+    });
+});
+
+/** An unsigned token carrying only the claim the client reads. tenantOfToken never verifies. */
+function tokenFor(tenant: string): string {
+    return `eyJhbGciOiJub25lIn0.${btoa(JSON.stringify({ sub: 'u1', tenant }))}.sig`;
+}
+
+describe('the query list across a tenant switch', () => {
+    afterEach(() => tokenStore.clear());
+
+    it('shows none of the first tenant names once the token changes, before the new list lands', async () => {
+        const { wrapper } = harness();
+        tokenStore.set(tokenFor('acme'));
+        vi.mocked(api.get).mockResolvedValueOnce({
+            data: { items: [SAVED], page: 1, pageSize: 100, totalItems: 1, totalPages: 1 },
+        });
+
+        const list = renderHook(() => useQueryDefinitions(), { wrapper });
+        await waitFor(() => expect(list.result.current.data?.items).toHaveLength(1));
+
+        // The new tenant's list never answers inside this test, so the window under test is the one
+        // where only the old tenant's names exist.
+        vi.mocked(api.get).mockImplementation(() => new Promise(() => {}));
+        act(() => tokenStore.set(tokenFor('globex')));
+
+        await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+        expect(list.result.current.data).toBeUndefined();
+        expect(list.result.current.isLoading).toBe(true);
     });
 });

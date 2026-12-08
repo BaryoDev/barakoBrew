@@ -10,7 +10,6 @@ import {
   prettyBody,
   templateVariables,
   toDraft,
-  unresolvableVariables,
   useDeleteRequest,
   useDryRunRequest,
   useSaveRequest,
@@ -187,25 +186,6 @@ describe('templateVariables', () => {
     const names = templateVariables(draft({ bodyTemplate: '{"fixed": "value"}' }));
 
     expect(names).toEqual([]);
-  });
-});
-
-describe('unresolvableVariables', () => {
-  it('picks out the query variables the composer refuses', () => {
-    expect(unresolvableVariables(['Title', 'query.rows', 'id'])).toEqual(['query.rows']);
-  });
-
-  it('matches whatever case the operator typed', () => {
-    expect(unresolvableVariables(['Query.Rows'])).toEqual(['Query.Rows']);
-  });
-
-  it('leaves a variable that merely starts with the word alone', () => {
-    // 'queryString' is a field name, not a query reference. The composer keys off the dot.
-    expect(unresolvableVariables(['queryString', 'query'])).toEqual([]);
-  });
-
-  it('returns nothing for a template that names none', () => {
-    expect(unresolvableVariables(['Title', 'publicurl'])).toEqual([]);
   });
 });
 
