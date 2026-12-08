@@ -293,7 +293,7 @@ describe('the tenant rail: a tenant the session is not in', () => {
         fireEvent.click(screen.getByText('east.example'));
         const east = await screen.findByRole('dialog', { name: 'East club' });
         expect(within(east).getByText('This tenant has no site mode yet.')).toBeInTheDocument();
-        expect(within(east).getByTestId('site-mode')).toHaveTextContent('–');
+        expect(within(east).getByTestId('site-mode')).toHaveTextContent('\u2013');
     });
 });
 
