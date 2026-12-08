@@ -218,9 +218,15 @@ test("another tenant's rail shows the mode and the sender read only, and asks fo
     await stubContentTypes(page, [ARTICLE, MODE_SITE_TYPE]);
     await page.route(/\/api\/tenants(\?|$)/, (r) => r.fulfill({ json: pageOf([tenant]) }));
     await page.route('**/api/tenants/members**', (r) => r.fulfill({ json: pageOf([]) }));
-    // The API refuses these for a tenant other than the session's. The rail must not ask.
+    // The API refuses these for a tenant other than the session's. The rail must not ask. The sidebar
+    // counts entries with GET /api/contents?page=1&pageSize=1 (use-nav-metrics.ts), which names no
+    // content type, so only what the rail itself reads is recorded: the site type's list, an entry by
+    // id, and the sender.
     await page.route(/\/api\/(contents|tenant-settings\/email)(\/|\?|$)/, (r) => {
-        asked.push(new URL(r.request().url()).pathname);
+        const url = new URL(r.request().url());
+        const railList = url.pathname === '/api/contents' && url.searchParams.get('contentType') === 'site';
+        const railRead = url.pathname !== '/api/contents' && url.pathname.startsWith('/api/contents/');
+        if (railList || railRead || url.pathname === '/api/tenant-settings/email') asked.push(url.pathname + url.search);
         return r.fulfill({ status: 403, json: { statusCode: 403, message: 'Forbidden' } });
     });
 
