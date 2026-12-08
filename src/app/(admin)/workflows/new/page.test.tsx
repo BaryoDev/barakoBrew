@@ -789,7 +789,9 @@ describe('outputs and undo', () => {
             fireEvent.click(screen.getAllByRole('button', { name: 'Remove Webhook action' })[0]);
 
             const dialog = await screen.findByRole('alertdialog');
+            expect(within(dialog).getByText('Remove action 1?')).toBeInTheDocument();
             expect(within(dialog).getByText(/action 2 reads \{\{actions\.0\.total\}\} \(Action 1, Webhook\)/)).toBeInTheDocument();
+            // A label query does not use the accessibility tree the open dialog hides the page from.
             expect(urls()).toHaveLength(3);
 
             fireEvent.click(within(dialog).getByRole('button', { name: 'Remove anyway' }));
@@ -859,13 +861,16 @@ describe('outputs and undo', () => {
 
             fireEvent.click(screen.getByRole('button', { name: 'Stop keeping total in action 1' }));
 
+            // The dialog hides the page from the accessibility tree while it is open, so what it
+            // says is read through the dialog and the page is read once it has closed.
             const dialog = await screen.findByRole('alertdialog');
+            expect(within(dialog).getByText('Stop keeping total in action 1?')).toBeInTheDocument();
             expect(within(dialog).getByText(/action 2 reads \{\{actions\.0\.total\}\} \(Action 1, Webhook\)/)).toBeInTheDocument();
-            expect(screen.getByRole('list', { name: 'Kept outputs of action 1' })).toBeInTheDocument();
 
             fireEvent.click(within(dialog).getByRole('button', { name: 'Stop keeping it' }));
 
-            await waitFor(() => expect(screen.queryByRole('list', { name: 'Kept outputs of action 1' })).not.toBeInTheDocument());
+            await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+            expect(screen.queryByRole('list', { name: 'Kept outputs of action 1' })).not.toBeInTheDocument();
             expect(urls()[1]).toHaveValue('{{actions.0.total}}');
         });
 
@@ -895,6 +900,7 @@ describe('outputs and undo', () => {
             fireEvent.click(screen.getByRole('button', { name: 'Stop keeping reference in action 1' }));
 
             const dialog = await screen.findByRole('alertdialog');
+            expect(within(dialog).getByText('Stop keeping reference in action 1?')).toBeInTheDocument();
             expect(within(dialog).getByText(/action 1 \(undo\) reads \{\{actions\.0\.reference\}\}/)).toBeInTheDocument();
         });
     });
