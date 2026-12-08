@@ -87,14 +87,21 @@ describe('useEntryWindow', () => {
     expect(Date.parse(params.to as string)).toBe(NOW);
   });
 
-  it('counts Published and Draft alone, each with its own earlier window', async () => {
+  it('counts Published and Draft alone, from their own numbers', async () => {
     serve({
       current: { published: 12, draft: 4, archived: 30, scheduled: 20 },
       previous: { published: 8, draft: 6, archived: 50, scheduled: 70 },
     });
     const found = await data();
-    expect(found.published).toMatchObject({ known: true, current: 12, previous: 8 });
-    expect(found.drafts).toMatchObject({ known: true, current: 4, previous: 6 });
+    expect(found.published).toMatchObject({ known: true, current: 12 });
+    expect(found.drafts).toMatchObject({ known: true, current: 4 });
+  });
+
+  it('carries no earlier window even when core sends one, since the two groups do not compare', async () => {
+    serve({ current: { published: 12, draft: 4 }, previous: { published: 8, draft: 6 } });
+    const found = await data();
+    expect(found.published).not.toHaveProperty('previous');
+    expect(found.drafts).not.toHaveProperty('previous');
   });
 
   it('keeps the types core could not count, by name', async () => {
@@ -148,15 +155,6 @@ describe('what an older core, or one that refuses, gives', () => {
     expect((await read()).current.isError).toBe(false);
   });
 
-  it('keeps the number, with no change and no bars, for an answer that has a window but no earlier one and no series', async () => {
-    const body = entryWindowBody({ current: { published: 9, draft: 3 } }, 30, NOW) as Record<string, unknown>;
-    delete body.previous;
-    serveBody(body);
-    const found = await data();
-    expect(found.published).toEqual({ known: true, current: 9, previous: null, bars: undefined });
-    expect(found.drafts).toEqual({ known: true, current: 3, previous: null, bars: undefined });
-  });
-
   it('is unknown for Published alone when the answer has no published, and Drafts keeps its number', async () => {
     const body = entryWindowBody({ current: { published: 9, draft: 3 } }, 30, NOW) as Record<string, unknown>;
     delete body.published;
@@ -180,20 +178,6 @@ describe('what an older core, or one that refuses, gives', () => {
     expect((await data()).published).toMatchObject({ known: false });
   });
 
-  it('leaves the change out, and keeps the number, when the earlier window has no published', async () => {
-    serveBody({ ...entryWindowBody({ current: { published: 9, draft: 3 } }, 30, NOW), previous: { draft: 2 } });
-    const found = await data();
-    expect(found.published).toMatchObject({ known: true, current: 9, previous: null });
-    expect(found.drafts).toMatchObject({ known: true, previous: 2 });
-  });
-
-  it('leaves the change out when the earlier window has no draft', async () => {
-    serveBody({ ...entryWindowBody({ current: { published: 9, draft: 3 } }, 30, NOW), previous: { published: 5 } });
-    const found = await data();
-    expect(found.drafts).toMatchObject({ known: true, current: 3, previous: null });
-    expect(found.published).toMatchObject({ previous: 5 });
-  });
-
   it('draws no bars for Published when a bucket has no published, and still draws the Drafts', async () => {
     const days = Array.from({ length: 30 }, () => ({ published: 1, draft: 2 }));
     const body = entryWindowBody({ current: {}, series: days }, 30, NOW) as { series: Record<string, unknown>[] };
@@ -212,6 +196,53 @@ describe('what an older core, or one that refuses, gives', () => {
     const found = await data();
     expect(known(found.drafts).bars).toBeUndefined();
     expect(known(found.published).bars).toHaveLength(10);
+  });
+
+  it('keeps both numbers, with no bars, when the series is not a list', async () => {
+    serveBody({ ...entryWindowBody({ current: { published: 9, draft: 3 } }, 30, NOW), series: {} });
+    const found = await data();
+    expect(found.published).toEqual({ known: true, current: 9, bars: undefined });
+    expect(found.drafts).toEqual({ known: true, current: 3, bars: undefined });
+  });
+
+  it('keeps both numbers, with no bars, when a bucket is not an object', async () => {
+    serveBody({ ...entryWindowBody({ current: { published: 9, draft: 3 } }, 30, NOW), series: [1, 'x'] });
+    const found = await data();
+    expect(found.published).toMatchObject({ known: true, current: 9, bars: undefined });
+    expect(found.drafts).toMatchObject({ known: true, current: 3, bars: undefined });
+  });
+
+  it.each([null, 'invoice', { a: 1 }, [1, 2]])('keeps both numbers when uncountedTypes is %j', async (bad) => {
+    serveBody({ ...entryWindowBody({ current: { published: 9, draft: 3 } }, 30, NOW), uncountedTypes: bad });
+    const result = await read();
+    expect(result.current.isError).toBe(false);
+    const found = result.current.data;
+    expect(found?.uncountedTypes).toEqual([]);
+    expect(found?.published).toMatchObject({ known: true, current: 9 });
+    expect(found?.drafts).toMatchObject({ known: true, current: 3 });
+  });
+
+  it('is unknown for Published alone when published is not a number, and Drafts keeps its number', async () => {
+    serveBody({ ...entryWindowBody({ current: { published: 9, draft: 3 } }, 30, NOW), published: '9' });
+    const result = await read();
+    expect(result.current.isError).toBe(false);
+    expect(result.current.data?.published).toEqual({ known: false, reason: 'The API did not count published entries' });
+    expect(result.current.data?.drafts).toMatchObject({ known: true, current: 3 });
+  });
+
+  it('is unknown for Drafts alone when draft is not a number, and Published keeps its number', async () => {
+    serveBody({ ...entryWindowBody({ current: { published: 9, draft: 3 } }, 30, NOW), draft: [] });
+    const result = await read();
+    expect(result.current.data?.drafts).toEqual({ known: false, reason: 'The API did not count draft entries' });
+    expect(result.current.data?.published).toMatchObject({ known: true, current: 9 });
+  });
+
+  it('is unknown for both when the window is not a window, without an error', async () => {
+    serveBody({ ...entryWindowBody({ current: { published: 9, draft: 3 } }, 30, NOW), window: { from: 1 } });
+    const result = await read();
+    expect(result.current.isError).toBe(false);
+    expect(result.current.data?.published).toEqual({ known: false, reason: 'Needs barakoCMS 5.6.0 or later' });
+    expect(result.current.data?.drafts).toEqual({ known: false, reason: 'Needs barakoCMS 5.6.0 or later' });
   });
 
   it('is unknown, with a reason of its own, on a 404 and on a 403', async () => {
@@ -260,12 +291,23 @@ describe('the bars', () => {
     expect(bars?.at(-1)).toBe(6);
   });
 
-  it('drops the oldest bucket when core sends one more than the range has days', async () => {
-    // The first bucket is the edge of the range, partly outside it. Its 100 entries are not in 30 days.
-    serve({ current: {}, series: [{ published: 100 }, ...flat(30)] });
-    const bars = known((await data()).published).bars;
-    expect(bars).toHaveLength(10);
-    expect(bars?.every((n) => n === 6)).toBe(true);
+  it('draws none when the series is shorter than the range, since its days would be shifted', async () => {
+    serve({ current: {}, series: flat(5) }, 7);
+    const found = await data(7);
+    expect(known(found.published).bars).toBeUndefined();
+    expect(known(found.drafts).bars).toBeUndefined();
+  });
+
+  it('draws none when the series is longer than the range', async () => {
+    serve({ current: {}, series: flat(31) });
+    const found = await data();
+    expect(known(found.published).bars).toBeUndefined();
+    expect(known(found.drafts).bars).toBeUndefined();
+  });
+
+  it('draws the bars of a series that has exactly one bucket for each day of the range', async () => {
+    serve({ current: {}, series: flat(7) }, 7);
+    expect(known((await data(7)).published).bars).toHaveLength(7);
   });
 
   it('draws each status from its own column alone', async () => {

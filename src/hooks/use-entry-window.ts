@@ -8,27 +8,29 @@ import { BAR_DAYS, binBuckets, windowParams, type Range } from '@/lib/overview';
 
 /**
  * What GET /api/contents/counts says with a window (barakoCMS 5.6.0 on). Every field is optional
- * on purpose: a field the answer does not have makes the number that needs it unknown, and does not
- * fail the whole read. `window` is only on an answer that counted one, so it is what tells it from a
- * core that ignored the parameters and counted every entry there is.
+ * and read on its own: one that is missing or the wrong shape leaves out only what needs it. A bad
+ * `published` or `draft` makes that card unknown, a bad `window` makes both unknown, and a bad
+ * `series` or `uncountedTypes` is dropped (no bars, no left out types) with the numbers kept.
+ * `window` is only on an answer that counted one, so it is what tells it from a core that ignored
+ * the parameters and counted every entry there is.
+ *
+ * `previous` is not read. It counts the window before by the status entries have now, so an older
+ * group has had more time to be published and the two numbers do not compare.
  */
 const entryWindowSchema = z.looseObject({
-  published: z.number().nullish(),
-  draft: z.number().nullish(),
-  uncountedTypes: z.array(z.string()).nullish(),
-  window: z.looseObject({ from: z.string(), to: z.string() }).nullish(),
-  previous: z.looseObject({ published: z.number().nullish(), draft: z.number().nullish() }).nullish(),
-  series: z.array(z.looseObject({ published: z.number().nullish(), draft: z.number().nullish() })).nullish(),
+  published: z.number().nullish().catch(undefined),
+  draft: z.number().nullish().catch(undefined),
+  uncountedTypes: z.array(z.string()).nullish().catch(undefined),
+  window: z.looseObject({ from: z.string(), to: z.string() }).nullish().catch(undefined),
+  series: z.array(z.looseObject({ published: z.number().nullish(), draft: z.number().nullish() })).nullish().catch(undefined),
 });
 
-/** One number for a window, with the one before it and bars when core gave them. */
+/** One number for a window, with bars when core gave a whole series. */
 export type EntryCount =
   | {
       known: true;
       current: number;
-      /** Null when core sent no earlier window or none for this status, so no change is drawn. */
-      previous: number | null;
-      /** Undefined when core sent no series, or a bucket with no number for this status. */
+      /** Undefined unless core sent one bucket for each day of the range, each with a number for this status. */
       bars: number[] | undefined;
     }
   | { known: false; reason: string };
@@ -59,8 +61,8 @@ const unavailable = (reason: string): EntryWindow => ({
  *
  * Each card is unknown, with a reason, when the route is missing (404), the caller is refused (403),
  * the answer has no window (a core before 5.6.0, which counted every entry and would be mislabelled
- * as the range), or the answer has no number for that card's status. The earlier window and the
- * bars are left out when core did not send them, and nothing is made up for them. A failing route is
+ * as the range), or the answer has no number for that card's status. The bars are left out unless
+ * core sent a bucket for each day of the range, and nothing is made up for them. A failing route is
  * a query error, which the cards also read as unknown.
  */
 export function useEntryWindow(range: Range) {
@@ -82,16 +84,11 @@ export function useEntryWindow(range: Range) {
       const count = (status: 'published' | 'draft', noun: string): EntryCount => {
         const current = body[status];
         if (current == null) return { known: false, reason: `The API did not count ${noun}` };
-        // Core sends one bucket for each day. A bucket more than the range has is the oldest, partly
-        // outside it, and goes.
+        // Core sends one bucket for each day of the range, from the start of the window. Any other
+        // number is a series that does not line up with it, and bars from it would be shifted.
         const days = body.series?.map((b) => b[status]);
-        const whole = days && days.every((n): n is number => typeof n === 'number') ? days : undefined;
-        return {
-          known: true,
-          current,
-          previous: body.previous?.[status] ?? null,
-          bars: whole && binBuckets(whole.slice(-range), BAR_DAYS[range]),
-        };
+        const whole = days?.length === range && days.every((n): n is number => typeof n === 'number') ? days : undefined;
+        return { known: true, current, bars: whole && binBuckets(whole, BAR_DAYS[range]) };
       };
       return {
         published: count('published', 'published entries'),

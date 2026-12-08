@@ -7,8 +7,8 @@ import { useCurrentTenant } from '@/hooks/use-tenants';
 import type { Sample } from '@/lib/overview';
 
 /**
- * The newest rows a stat card draws its sparkline from. One page, never the whole list: the page
- * is the bound. `totalItems` is the real total whatever the page holds.
+ * The newest rows of a run list, for Needs you, the system strip and the Failures link. One page,
+ * never the whole list: the page is the bound. `totalItems` is the real total whatever the page holds.
  */
 export const SAMPLE_SIZE = 100;
 

@@ -351,7 +351,8 @@ test.describe('the Published and Drafts cards read the entry counts of the range
         await page.goto('/');
 
         await expect(card(page, 'Published').getByTestId('stat-value')).toHaveText('9');
-        await expect(card(page, 'Published').getByText('3 more', { exact: true })).toBeVisible();
+        // Core sends an earlier window, and the two entry cards draw no change against it.
+        await expect(card(page, 'Published').getByText(/vs prior|more|fewer|new/)).toHaveCount(0);
         await expect(card(page, 'Published').getByText('Created in 30 days, now published')).toBeVisible();
         await expect(card(page, 'Drafts').getByTestId('stat-value')).toHaveText('6');
 
@@ -359,7 +360,7 @@ test.describe('the Published and Drafts cards read the entry counts of the range
         await page.getByRole('group', { name: 'Range' }).getByRole('button', { name: '7 days' }).click();
         await asked;
         await expect(card(page, 'Published').getByTestId('stat-value')).toHaveText('2');
-        await expect(card(page, 'Drafts').getByText('2 fewer', { exact: true })).toBeVisible();
+        await expect(card(page, 'Drafts').getByText(/vs prior|more|fewer|new/)).toHaveCount(0);
         await expect(card(page, 'Published').getByText('Created in 7 days, now published')).toBeVisible();
     });
 

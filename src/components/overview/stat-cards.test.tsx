@@ -155,41 +155,23 @@ describe('the stat cards', () => {
         expect(within(await card('Published')).queryByTestId('spark')).not.toBeInTheDocument();
     });
 
-    it('draw the change against the window before, as a sentence', async () => {
-        // 30 created in the range, 20 in the one before: +50% vs prior.
-        answer({ ...base, entries: { current: { published: 30 }, previous: { published: 20 } } });
+    it('draw no change figure on Published or Drafts, even when core sends an earlier window', async () => {
+        // The earlier group has had more time to be published, so the two numbers do not compare.
+        answer({ ...base, entries: { current: { published: 30, draft: 3 }, previous: { published: 20, draft: 6 } } });
         renderCards(7);
-        expect(await within(await card('Published')).findByText('+50% vs prior')).toBeInTheDocument();
+        for (const label of ['Published', 'Drafts']) {
+            const c = await card(label);
+            await value(c);
+            expect(within(c).queryByText(/vs prior|new|more|fewer|no change/i)).not.toBeInTheDocument();
+        }
+        expect(await card('Published')).toHaveAccessibleName('Published. 30. Created in 7 days, now published');
+        expect(await card('Drafts')).toHaveAccessibleName('Drafts. 3. Created in 7 days, still a draft');
     });
 
-    it('tell a small change as a count', async () => {
-        answer({ ...base, entries: { current: { draft: 3 }, previous: { draft: 6 } } });
+    it('still draw the change on the run cards', async () => {
+        answer({ ...base, entries: { current: { published: 30 }, previous: { published: 20 } }, runs: { current: { Failed: 5 }, previous: { Failed: 2 } } });
         renderCards(7);
-        expect(await within(await card('Drafts')).findByText('3 fewer')).toBeInTheDocument();
-    });
-
-    it('draw no change figure when core sends no earlier window or none for the status, and keep the number', async () => {
-        const body = entryWindowBody({ current: { published: 500, draft: 8 } }, 30, NOW) as Record<string, unknown>;
-        delete body.previous;
-        vi.mocked(api.get).mockImplementation(async (url: string) => {
-            if (url === '/api/contents/counts') return { data: body };
-            if (url === '/api/workflow-runs') return { data: { items: [], page: 1, pageSize: 1, totalItems: 0, totalPages: 0, hasNextPage: false, hasPreviousPage: false } };
-            throw new Error(`unexpected ${url}`);
-        });
-        const { unmount } = renderCards(7);
-        const published = await card('Published');
-        expect(await within(published).findByText('500')).toBeInTheDocument();
-        expect(within(published).queryByText(/vs prior|new|more|fewer|no change/i)).not.toBeInTheDocument();
-        unmount();
-
-        // An earlier window with a number for Drafts only: Published has none to compare with.
-        vi.mocked(api.get).mockImplementation(async (url: string) => {
-            if (url === '/api/contents/counts') return { data: { ...body, previous: { draft: 4 } } };
-            throw new Error(`unexpected ${url}`);
-        });
-        renderCards(7);
-        expect(await within(await card('Drafts')).findByText('4 more')).toBeInTheDocument();
-        expect(within(await card('Published')).queryByText(/vs prior|new|more|fewer|no change/i)).not.toBeInTheDocument();
+        expect(await within(await card('Failures')).findByText('5 in 7 days, 3 more')).toBeInTheDocument();
     });
 
     it('show Unknown on a failing entry read and leave the run cards alone', async () => {
@@ -382,7 +364,6 @@ describe('the Workflow runs and Failures cards from the run counts', () => {
         expect(await within(await card('Published')).findByText('42')).toBeInTheDocument();
         expect(await within(await card('Drafts')).findByText('5')).toBeInTheDocument();
         expect(screen.getAllByText('Unknown')).toHaveLength(2);
-        expect(screen.queryByText('Could not load')).not.toBeInTheDocument();
     });
 
     it('show Unknown on a core that counted every run, whatever the range, and the numbers on one that counted the window', async () => {
@@ -587,17 +568,17 @@ describe('where each card says its number comes from', () => {
         expect(within(published).getByText('Created in 30 days, now published')).toBeInTheDocument();
         expect(published).toHaveAttribute(
             'title',
-            'From the entry counts for the last 30 days: entries created in that time that are now Published. The list this card opens shows every Published entry.',
+            'From the entry counts for the last 30 days: entries created in that time that are now Published. Counts the entries you may read. The list this card opens shows every Published entry.',
         );
-        expect(published).toHaveAccessibleName('Published. 8. 8 new. Created in 30 days, now published');
+        expect(published).toHaveAccessibleName('Published. 8. Created in 30 days, now published');
 
         const drafts = await card('Drafts');
         expect(within(drafts).getByText('Created in 30 days, still a draft')).toBeInTheDocument();
         expect(drafts).toHaveAttribute(
             'title',
-            'From the entry counts for the last 30 days: entries created in that time that are still Draft. Scheduled entries are not counted. The list this card opens shows every Draft entry.',
+            'From the entry counts for the last 30 days: entries created in that time that are still Draft. Scheduled entries are not counted. Counts the entries you may read. The list this card opens shows every Draft entry.',
         );
-        expect(drafts).toHaveAccessibleName('Drafts. 2. 2 new. Created in 30 days, still a draft');
+        expect(drafts).toHaveAccessibleName('Drafts. 2. Created in 30 days, still a draft');
 
         const runs = await card('Workflow runs');
         expect(within(runs).getByText('Run counts')).toBeInTheDocument();
@@ -627,14 +608,25 @@ describe('where each card says its number comes from', () => {
         await value(await card('Published'));
         for (const label of ['Published', 'Drafts']) {
             expect(await card(label)).toHaveAttribute('title', expect.stringContaining('Core left out types it could not count: invoice, order.'));
+            expect(within(await card(label)).getByText(/, 2 types not counted$/)).toBeInTheDocument();
         }
         expect(await card('Failures')).not.toHaveAttribute('title', expect.stringContaining('left out'));
+        expect(within(await card('Failures')).queryByText(/not counted/)).not.toBeInTheDocument();
     });
 
-    it('says a type, not types, for one', async () => {
-        answer({ ...base, entries: { current: { published: 1 }, uncountedTypes: ['invoice'] } });
+    it('says on the card, and in its name, how many types were left out', async () => {
+        answer({ ...base, entries: { current: { published: 4, draft: 2 }, uncountedTypes: ['invoice', 'order', 'quote'] } });
+        const { unmount } = renderCards(30);
+        await value(await card('Published'));
+        expect(within(await card('Published')).getByText('Created in 30 days, now published, 3 types not counted')).toBeInTheDocument();
+        expect(await card('Published')).toHaveAccessibleName('Published. 4. Created in 30 days, now published, 3 types not counted');
+        expect(await card('Drafts')).toHaveAccessibleName('Drafts. 2. Created in 30 days, still a draft, 3 types not counted');
+        unmount();
+
+        answer({ ...base, entries: { current: { published: 4 }, uncountedTypes: ['invoice'] } });
         renderCards(30);
         await value(await card('Published'));
+        expect(within(await card('Published')).getByText('Created in 30 days, now published, 1 type not counted')).toBeInTheDocument();
         expect(await card('Published')).toHaveAttribute('title', expect.stringContaining('Core left out a type it could not count: invoice.'));
     });
 
@@ -643,6 +635,17 @@ describe('where each card says its number comes from', () => {
         renderCards(30);
         await value(await card('Published'));
         expect(await card('Published')).not.toHaveAttribute('title', expect.stringContaining('left out'));
+        expect(within(await card('Published')).queryByText(/not counted/)).not.toBeInTheDocument();
+        expect(await card('Published')).toHaveAccessibleName('Published. 1. Created in 30 days, now published');
+    });
+
+    it('says in the tooltip that only the entries the caller may read are counted', async () => {
+        answer({ ...base, entries: { current: { published: 1, draft: 1 } } });
+        renderCards(30);
+        await value(await card('Published'));
+        for (const label of ['Published', 'Drafts']) {
+            expect(await card(label)).toHaveAttribute('title', expect.stringContaining('Counts the entries you may read.'));
+        }
     });
 
     it('reads the tooltip once, as the description, and not again in the name', async () => {
@@ -677,7 +680,6 @@ describe('when core cannot give the entry counts', () => {
         expect(c.getByText(reason)).toBeInTheDocument();
         expect(c.queryByTestId('stat-value')).not.toBeInTheDocument();
         expect(c.queryByTestId('spark')).not.toBeInTheDocument();
-        expect(c.queryByText(/vs prior|new|more|fewer/)).not.toBeInTheDocument();
         expect(c.queryByText('0')).not.toBeInTheDocument();
     };
 
@@ -691,7 +693,6 @@ describe('when core cannot give the entry counts', () => {
         await unknownCard('Drafts', reason);
         expect(await value(await card('Workflow runs'))).toHaveTextContent('3');
         expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-        expect(screen.queryByText('Could not load')).not.toBeInTheDocument();
     });
 
     it('shows both as Unknown on a core that counted every entry, not the range', async () => {

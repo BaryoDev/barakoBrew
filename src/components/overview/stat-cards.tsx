@@ -15,7 +15,7 @@ export interface StatCardProps {
   label: string;
   href: string;
   /** `unknown` is a number the API did not give (no route, not allowed, older API): never a zero. */
-  state: 'loading' | 'error' | 'unknown' | 'ready';
+  state: 'loading' | 'unknown' | 'ready';
   value?: number;
   /** Rows per slice of the range, oldest first. Empty or absent draws no bars. */
   bars?: readonly number[];
@@ -62,7 +62,7 @@ export function StatCard({ label, href, state, value, bars, change, caption, ton
   const changeText = caption && change ? change.text.charAt(0).toLowerCase() + change.text.slice(1) : change?.text;
   const captionText = [caption, changeText].filter(Boolean).join(', ') || undefined;
   const shown =
-    state === 'loading' ? 'loading' : state === 'error' ? 'could not load' : state === 'unknown' ? 'unknown' : String(value);
+    state === 'loading' ? 'loading' : state === 'unknown' ? 'unknown' : String(value);
   // The source sentence is the tooltip, which a screen reader reads as the description, so the name
   // carries only the short source that is on the card.
   const name = [label, shown, state === 'ready' ? captionText : state === 'unknown' ? reason : undefined, source]
@@ -97,7 +97,7 @@ export function StatCard({ label, href, state, value, bars, change, caption, ton
       <span className="grid gap-1.5">
         {state === 'loading' ? (
           <Skeleton className="h-8 w-14" />
-        ) : state === 'error' || state === 'unknown' ? (
+        ) : state === 'unknown' ? (
           <span className="font-display text-[32px] leading-none font-semibold" aria-hidden>
             {'—'}
           </span>
@@ -106,11 +106,7 @@ export function StatCard({ label, href, state, value, bars, change, caption, ton
             {value}
           </span>
         )}
-        {state === 'error' ? (
-          <span role="alert" className="text-destructive text-[12.5px] font-semibold">
-            Could not load
-          </span>
-        ) : state === 'unknown' ? (
+        {state === 'unknown' ? (
           <span className="grid gap-0.5">
             <span className="text-muted-foreground text-[12.5px] font-semibold">Unknown</span>
             {reason && <span className="text-muted-foreground text-[11.5px]">{reason}</span>}
@@ -130,8 +126,10 @@ export function StatCard({ label, href, state, value, bars, change, caption, ton
 /**
  * Published and Drafts read the entry counts of the range from one request to
  * GET /api/contents/counts, and Workflow runs and Failures read the run counts of the range from one
- * request to GET /api/workflow-runs. Each pair has the bars from the series of its read and the
- * change against the window before it when core sent one. A pair is unknown when its read is
+ * request to GET /api/workflow-runs. Each pair has the bars from the series of its read. The run
+ * cards also have the change against the window before it. The entry cards have none: core's earlier
+ * window counts entries by the status they have now, so an older group has had more time to be
+ * published and the two numbers do not compare. A pair is unknown when its read is
  * missing, refused, failing or from a core that does not count a window, and the other pair goes on.
  * An entry count says why when it is unknown.
  *
@@ -168,6 +166,8 @@ export function StatCards({ range }: { range: Range }) {
   // Types core could not count are left out of both numbers, and the card says which.
   const left = entries.data?.uncountedTypes ?? [];
   const leftOut = left.length > 0 ? ` Core left out ${left.length === 1 ? 'a type' : 'types'} it could not count: ${left.join(', ')}.` : '';
+  // Said on the card, so it is in the name of the link too, because a number that leaves types out is not the whole.
+  const notCounted = left.length > 0 ? `, ${left.length} ${left.length === 1 ? 'type' : 'types'} not counted` : '';
   const counted = counts.data?.available ? counts.data : undefined;
   const known = (c: RunCount | undefined) => (c?.known ? c : undefined);
   const runs = known(counted?.runs);
@@ -185,10 +185,9 @@ export function StatCards({ range }: { range: Range }) {
         state={entryState(publishedCount)}
         value={pub?.current}
         bars={pub?.bars}
-        change={change(pub)}
         reason={entryReason(publishedCount)}
-        source={`Created in ${range} days, now published`}
-        sourceNote={`From the entry counts for the last ${range} days: entries created in that time that are now Published. The list this card opens shows every Published entry.${leftOut}`}
+        source={`Created in ${range} days, now published${notCounted}`}
+        sourceNote={`From the entry counts for the last ${range} days: entries created in that time that are now Published. Counts the entries you may read. The list this card opens shows every Published entry.${leftOut}`}
       />
       <StatCard
         label="Drafts"
@@ -196,10 +195,9 @@ export function StatCards({ range }: { range: Range }) {
         state={entryState(draftCount)}
         value={dra?.current}
         bars={dra?.bars}
-        change={change(dra)}
         reason={entryReason(draftCount)}
-        source={`Created in ${range} days, still a draft`}
-        sourceNote={`From the entry counts for the last ${range} days: entries created in that time that are still Draft. Scheduled entries are not counted. The list this card opens shows every Draft entry.${leftOut}`}
+        source={`Created in ${range} days, still a draft${notCounted}`}
+        sourceNote={`From the entry counts for the last ${range} days: entries created in that time that are still Draft. Scheduled entries are not counted. Counts the entries you may read. The list this card opens shows every Draft entry.${leftOut}`}
       />
       <StatCard
         label="Workflow runs"

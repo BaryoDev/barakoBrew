@@ -22,7 +22,7 @@ export function firstName(username: string | undefined): string {
   return first ? first[0].toUpperCase() + first.slice(1) : '';
 }
 
-/** The newest rows of a list with its real total, for the cards that still read a list. */
+/** One page of a list with the real total of the list. */
 export interface Sample {
   rows: readonly { createdAt: string }[];
   totalItems: number;
