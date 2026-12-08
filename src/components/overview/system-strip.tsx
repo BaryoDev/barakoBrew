@@ -15,8 +15,8 @@ import { cn } from '@/lib/utils';
 
 type Dot = Tone | 'accent' | 'none';
 
-export const DATABASE_WORDS = ['postgres', 'database', 'marten', 'db'];
-export const STORAGE_WORDS = ['storage', 'seaweed', 's3', 'file'];
+const DATABASE_WORDS = ['postgres', 'database', 'marten', 'db'];
+const STORAGE_WORDS = ['storage', 'seaweed', 's3', 'file'];
 
 function dotFor(status?: string): Dot {
   if (status === 'Healthy') return 'ok';
@@ -26,7 +26,7 @@ function dotFor(status?: string): Dot {
 }
 
 /** Health entries are named by the API; match the database and storage checks by name. */
-export function findHealthEntry<T extends { status: string }>(entries: Record<string, T> | undefined, words: string[]) {
+function findHealthEntry<T extends { status: string }>(entries: Record<string, T> | undefined, words: string[]) {
   if (!entries) return undefined;
   const key = Object.keys(entries).find((name) => words.some((w) => name.toLowerCase().includes(w)));
   return key ? entries[key] : undefined;

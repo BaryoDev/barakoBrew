@@ -81,7 +81,7 @@ export function StatCard({ label, href, state, value, bars, change, caption, ton
             {'—'}
           </span>
         ) : (
-          <span className="font-display text-[32px] leading-none font-semibold tracking-[-0.03em] tabular-nums">
+          <span data-testid="stat-value" className="font-display text-[32px] leading-none font-semibold tracking-[-0.03em] tabular-nums">
             {value}
           </span>
         )}

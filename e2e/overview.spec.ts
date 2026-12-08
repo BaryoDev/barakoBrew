@@ -127,10 +127,11 @@ test.describe('the stat cards lead to a filtered list', () => {
         await serve(page, { published: 7, drafts: 4, runs: 20, failed: 3, partly: 1 });
         await page.goto('/');
         // The cards read their totals before the links are trusted: Failures picks its target from them.
-        await expect(card(page, 'Published')).toContainText('7');
-        await expect(card(page, 'Drafts')).toContainText('4');
-        await expect(card(page, 'Workflow runs')).toContainText('20');
-        await expect(card(page, 'Failures')).toContainText('4 for you');
+        await expect(card(page, 'Published').getByTestId('stat-value')).toHaveText('7');
+        await expect(card(page, 'Drafts').getByTestId('stat-value')).toHaveText('4');
+        await expect(card(page, 'Workflow runs').getByTestId('stat-value')).toHaveText('20');
+        await expect(card(page, 'Failures').getByTestId('stat-value')).toHaveText('4');
+        await expect(card(page, 'Failures').getByText('4 for you', { exact: true })).toBeVisible();
     });
 
     test('Published opens Entries filtered to Published', async ({ page }) => {
@@ -192,7 +193,8 @@ test.describe('the stat cards lead to a filtered list', () => {
 test('Failures opens runs filtered to Partly failed when that is the larger count', async ({ page }) => {
     await serve(page, { published: 7, drafts: 4, runs: 20, failed: 1, partly: 4 });
     await page.goto('/');
-    await expect(card(page, 'Failures')).toContainText('5 for you');
+    await expect(card(page, 'Failures').getByTestId('stat-value')).toHaveText('5');
+    await expect(card(page, 'Failures').getByText('5 for you', { exact: true })).toBeVisible();
 
     const asked = page.waitForRequest(listRequest('/api/workflow-runs', '25'));
     await card(page, 'Failures').click();

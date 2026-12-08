@@ -1,20 +1,22 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 
+let tenantSlug = 'cafe';
 let needs: { rows: { key: string; decision?: boolean }[]; isLoading: boolean; isError: boolean };
 
 vi.mock('@/hooks/use-auth', () => ({ useAuth: () => ({ user: { userId: 'u1', username: 'ana_reyes', roles: ['Admin'] } }) }));
 vi.mock('@/hooks/use-tenants', () => ({
-    useCurrentTenant: () => 'cafe',
+    useCurrentTenant: () => tenantSlug,
     useMyTenants: () => ({ data: [{ slug: 'cafe', name: 'Kape Cafe' }] }),
 }));
-let overview: { summary?: unknown; unavailable: boolean; isLoading: boolean; isError: boolean };
+let overview: { summary?: unknown; unavailable: boolean; isLoading: boolean; isFetching?: boolean; isError: boolean };
 vi.mock('@/hooks/use-overview-summary', () => ({ useOverviewSummary: () => overview }));
 vi.mock('@/hooks/use-needs-you', () => ({ useNeedsYou: () => needs }));
 
 const { OverviewHeader } = await import('./overview-header');
 
 beforeEach(() => {
+    tenantSlug = 'cafe';
     overview = { unavailable: true, isLoading: false, isError: false };
     needs = { rows: [], isLoading: false, isError: false };
 });
@@ -81,7 +83,7 @@ describe('the Overview verdict from GET /api/overview', () => {
     it('says nothing while the API has not answered', () => {
         overview = { unavailable: false, isLoading: true, isError: false };
         render(<OverviewHeader range={30} onRange={() => {}} />);
-        expect(screen.queryByRole('status')).toBeNull();
+        expect(screen.getByRole('status')).toBeEmptyDOMElement();
     });
 
     it('keeps the verdict it has when a later refresh fails', () => {
@@ -131,7 +133,58 @@ describe('the Overview verdict when the API does not answer', () => {
     it('shows nothing, not unknown, while the first answer is pending', () => {
         overview = { unavailable: false, isLoading: true, isError: false };
         render(<OverviewHeader range={30} onRange={() => {}} />);
-        expect(screen.queryByRole('status')).toBeNull();
+        expect(screen.getByRole('status')).toBeEmptyDOMElement();
         expect(screen.queryByText('Status unknown')).toBeNull();
+    });
+
+    it('shows nothing while an errored query is read again with no answer yet', () => {
+        // Coming back to the Overview: the cached query still says error and has no data, and a
+        // fetch is in flight. Core may be about to answer, so the line waits.
+        overview = { unavailable: false, isLoading: false, isFetching: true, isError: true };
+        const { rerender } = render(<OverviewHeader range={30} onRange={() => {}} />);
+        expect(screen.getByRole('status')).toBeEmptyDOMElement();
+
+        overview = { unavailable: false, isLoading: false, isFetching: false, isError: true };
+        rerender(<OverviewHeader range={30} onRange={() => {}} />);
+        expectUnknown();
+    });
+
+    it('shows core\'s verdict, never unknown, when the read after an error is answered', () => {
+        overview = { unavailable: false, isLoading: false, isFetching: true, isError: true };
+        const { rerender } = render(<OverviewHeader range={30} onRange={() => {}} />);
+        overview = { summary: { verdict: 'ok', headline: 'All systems normal', health: { items: [] }, needsYou: [] }, unavailable: false, isLoading: false, isFetching: false, isError: false };
+        rerender(<OverviewHeader range={30} onRange={() => {}} />);
+        expect(screen.getByRole('status')).toHaveTextContent('Your site is up and nothing is waiting on you.');
+        expect(screen.queryByText('Status unknown')).toBeNull();
+    });
+
+    it('stays unknown through the poll of an error it already showed', () => {
+        overview = { unavailable: false, isLoading: false, isFetching: false, isError: true };
+        const { rerender } = render(<OverviewHeader range={30} onRange={() => {}} />);
+        expectUnknown();
+
+        overview = { unavailable: false, isLoading: false, isFetching: true, isError: true };
+        rerender(<OverviewHeader range={30} onRange={() => {}} />);
+        expectUnknown();
+
+        // The poll is answered: the verdict replaces unknown, and a later poll that fails again
+        // goes through nothing first, since unknown was cleared by the answer.
+        overview = { summary: { verdict: 'warn', headline: '1 warning', health: { items: [] }, needsYou: [] }, unavailable: false, isLoading: false, isFetching: false, isError: false };
+        rerender(<OverviewHeader range={30} onRange={() => {}} />);
+        expect(screen.getByRole('status')).toHaveTextContent('1 warning. Nothing is waiting on you.');
+        overview = { unavailable: false, isLoading: false, isFetching: true, isError: true };
+        rerender(<OverviewHeader range={30} onRange={() => {}} />);
+        expect(screen.getByRole('status')).toBeEmptyDOMElement();
+    });
+
+    it('does not carry unknown from one tenant to the next', () => {
+        overview = { unavailable: false, isLoading: false, isFetching: false, isError: true };
+        const { rerender } = render(<OverviewHeader range={30} onRange={() => {}} />);
+        expectUnknown();
+
+        tenantSlug = 'other';
+        overview = { unavailable: false, isLoading: false, isFetching: true, isError: true };
+        rerender(<OverviewHeader range={30} onRange={() => {}} />);
+        expect(screen.getByRole('status')).toBeEmptyDOMElement();
     });
 });

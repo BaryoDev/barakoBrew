@@ -45,7 +45,9 @@ const POLL_MS = 30 * 1000;
 
 /**
  * The summary, or `available: false` against a core without the route (404) or for a caller it
- * refuses (403), so the page falls back to what it read before. Everything else is an error.
+ * refuses (403). Needs you and the system strip then read their own counts and health, and the
+ * verdict line says the status is unknown. Everything else is an error. `isFetching` is true on any
+ * request in flight, including the refetch of an errored query that still has no summary.
  */
 export function useOverviewSummary() {
   const tenant = useCurrentTenant();
@@ -69,6 +71,7 @@ export function useOverviewSummary() {
     summary: query.data?.available ? query.data.summary : undefined,
     unavailable: query.data?.available === false,
     isLoading: query.isLoading,
+    isFetching: query.isFetching,
     isError: query.isError,
   };
 }

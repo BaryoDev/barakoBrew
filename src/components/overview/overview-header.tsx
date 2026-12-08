@@ -1,5 +1,6 @@
 'use client';
 
+import { useState } from 'react';
 import { useAuth } from '@/hooks/use-auth';
 import { useCurrentTenant, useMyTenants } from '@/hooks/use-tenants';
 import { useOverviewSummary } from '@/hooks/use-overview-summary';
@@ -45,10 +46,18 @@ export function OverviewHeader({ range, onRange }: { range: Range; onRange: (ran
   // Only core's verdict is shown. While the first answer is pending the line is left out, so it
   // never flashes "unknown". A summary already read stays on screen when a later refetch fails.
   // With no summary after core answered 404 or 403, or the request or its body failed, the line
-  // says the status is unknown.
+  // says the status is unknown, but not while a request is in flight: coming back to an errored
+  // query refetches it with no data, and core may be about to answer. Once unknown is on screen
+  // for this tenant it stays through the 30 second poll, and goes when an answer arrives or the
+  // tenant changes.
+  const tenantKey = slug ?? '';
+  const [unknownFor, setUnknownFor] = useState<string | null>(null);
+  const failed = !overview.summary && (overview.unavailable || overview.isError);
+  const showUnknown = failed && (!overview.isFetching || unknownFor === tenantKey);
+  if ((showUnknown ? tenantKey : null) !== unknownFor) setUnknownFor(showUnknown ? tenantKey : null);
   const verdict = overview.summary
     ? verdictFromCore(overview.summary, needs.rows.length)
-    : overview.unavailable || overview.isError
+    : showUnknown
       ? VERDICT_UNKNOWN
       : null;
 
@@ -62,22 +71,25 @@ export function OverviewHeader({ range, onRange }: { range: Range; onRange: (ran
         <h1 className="font-display text-[32px] font-semibold tracking-[-0.035em]">
           {name ? `${hello}, ${name}` : hello}
         </h1>
-        {verdict && (
-          <p role="status" className="text-secondary-foreground flex items-center gap-[9px] text-[15px]">
-            <span
-              aria-hidden
-              data-testid="verdict-dot"
-              className={cn(
-                'size-[9px] shrink-0 rounded-full',
-                verdict.tone === 'ok' && 'bg-success',
-                verdict.tone === 'warn' && 'bg-warning',
-                verdict.tone === 'bad' && 'bg-destructive',
-                verdict.tone === 'unknown' && 'bg-muted-foreground',
-              )}
-            />
-            {verdict.text}
-          </p>
-        )}
+        {/* Always mounted, so a screen reader hears the text when it arrives. */}
+        <p role="status" className="text-secondary-foreground flex min-h-6 items-center gap-[9px] text-[15px]">
+          {verdict && (
+            <>
+              <span
+                aria-hidden
+                data-testid="verdict-dot"
+                className={cn(
+                  'size-[9px] shrink-0 rounded-full',
+                  verdict.tone === 'ok' && 'bg-success',
+                  verdict.tone === 'warn' && 'bg-warning',
+                  verdict.tone === 'bad' && 'bg-destructive',
+                  verdict.tone === 'unknown' && 'bg-muted-foreground',
+                )}
+              />
+              {verdict.text}
+            </>
+          )}
+        </p>
       </div>
       <RangeSwitch value={range} onChange={onRange} />
     </div>
