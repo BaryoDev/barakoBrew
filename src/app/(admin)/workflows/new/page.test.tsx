@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
 import { type ReactNode } from 'react';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { WorkflowActionMetadata } from '@/types/workflow';
 
@@ -17,6 +17,14 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 
 const { api } = await import('@/lib/api');
 const { default: NewWorkflowPage } = await import('./page');
+const { __resetContractForTests, recordContractVersion } = await import('@/lib/api-contract');
+
+// Radix sizes its dialog with one, and jsdom ships no implementation.
+globalThis.ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+};
 
 // As GET /api/workflows/actions returns WebhookAction on barakoCMS master.
 const ACTIONS: WorkflowActionMetadata[] = [
@@ -41,6 +49,7 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+    __resetContractForTests();
     vi.mocked(api.get).mockReset();
     vi.mocked(api.post).mockReset();
     vi.mocked(api.get).mockImplementation((async (url: string) => {
@@ -501,5 +510,267 @@ describe('the Email action template', () => {
 
         expect(screen.getByLabelText(/^Subject/)).toBeInTheDocument();
         expect(screen.queryByRole('combobox', { name: 'Template (optional)' })).not.toBeInTheDocument();
+    });
+});
+
+describe('outputs and undo', () => {
+    const VOID_INVOICE: WorkflowActionMetadata = {
+        type: 'VoidInvoice',
+        description: 'Void an invoice',
+        requiredParameters: ['InvoiceId'],
+        exampleConfiguration: '{}',
+    };
+    const CONDITIONAL: WorkflowActionMetadata = {
+        type: 'Conditional',
+        description: '',
+        requiredParameters: ['Condition'],
+        exampleConfiguration: '{}',
+    };
+
+    beforeEach(() => {
+        recordContractVersion('8');
+        const fallback = vi.mocked(api.get).getMockImplementation()!;
+        vi.mocked(api.get).mockImplementation((async (url: string, ...rest: unknown[]) =>
+            url === '/api/workflows/actions'
+                ? { data: [ACTIONS[0], VOID_INVOICE, CONDITIONAL] }
+                : (fallback as (u: string, ...r: unknown[]) => unknown)(url, ...rest)) as typeof api.get);
+    });
+
+    /** A named workflow on Post with `count` webhooks added. */
+    async function startChain(count: number) {
+        renderPage();
+        fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Bill and tell' } });
+        await waitFor(() => expect(api.get).toHaveBeenCalledWith('/api/content-types'));
+        await choose('When an entry of type…', 'Post');
+        await waitFor(() => expect(api.get).toHaveBeenCalledWith('/api/workflows/actions'));
+        for (let i = 0; i < count; i++) await choose('Add an action', 'Webhook');
+        await waitFor(() => expect(screen.getAllByLabelText(/^Url/)).toHaveLength(count));
+    }
+
+    const urls = () => screen.getAllByLabelText(/^Url/) as HTMLInputElement[];
+
+    function setUrl(index: number, value: string) {
+        fireEvent.change(urls()[index], { target: { value } });
+    }
+
+    function keepOutput(index: number, name: string) {
+        fireEvent.change(screen.getAllByLabelText(/Outputs this action keeps/)[index], { target: { value: name } });
+        fireEvent.click(screen.getAllByRole('button', { name: 'Keep output' })[index]);
+    }
+
+    /** Opens a picker and returns the options it lists, then chooses `option`. */
+    async function pickFrom(trigger: HTMLElement, option: string) {
+        fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+        const listbox = within(await screen.findByRole('listbox'));
+        const listed = listbox.getAllByRole('option').map((o) => o.textContent);
+        fireEvent.keyDown(await listbox.findByRole('option', { name: option }), { key: 'Enter' });
+        await waitFor(() => expect(screen.queryByRole('listbox')).not.toBeInTheDocument());
+        return listed;
+    }
+
+    const outputPickers = () =>
+        screen.queryAllByRole('combobox', { name: 'Insert an earlier output into Url' });
+
+    async function create() {
+        fireEvent.click(screen.getByRole('button', { name: 'Create workflow' }));
+        await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+        return vi.mocked(api.post).mock.calls[0][1] as { actions: Record<string, unknown>[] };
+    }
+
+    describe('the output picker', () => {
+        it('offers each action the names kept by the actions before it, and the first action nothing', async () => {
+            await startChain(3);
+            keepOutput(0, 'reference');
+            keepOutput(1, 'total');
+
+            // Action 1 and action 2 have a picker. Action 0 has none.
+            const pickers = outputPickers();
+            expect(pickers).toHaveLength(2);
+
+            const forSecond = await pickFrom(pickers[0], '{{actions.0.reference}}');
+            expect(forSecond).toEqual(['{{actions.0.reference}}']);
+            expect(urls()[1]).toHaveValue('{{actions.0.reference}}');
+
+            const forThird = await pickFrom(outputPickers()[1], '{{actions.1.total}}');
+            expect(forThird).toEqual(['{{actions.0.reference}}', '{{actions.1.total}}']);
+            expect(urls()[2]).toHaveValue('{{actions.1.total}}');
+            expect(urls()[0]).toHaveValue('');
+        });
+
+        it('offers nothing while no earlier action keeps an output', async () => {
+            await startChain(2);
+            expect(outputPickers()).toHaveLength(0);
+        });
+
+        it('offers no picker on a credential, only on the parameters that carry text', async () => {
+            await startChain(2);
+            keepOutput(0, 'reference');
+
+            expect(screen.getAllByLabelText(/^Secret/)).toHaveLength(2);
+            expect(outputPickers()).toHaveLength(1);
+            expect(screen.queryByRole('combobox', { name: 'Insert an earlier output into Secret' })).not.toBeInTheDocument();
+        });
+
+        it('does not offer a name that was removed from the capture list', async () => {
+            await startChain(2);
+            keepOutput(0, 'reference');
+            expect(outputPickers()).toHaveLength(1);
+
+            fireEvent.click(screen.getByRole('button', { name: 'Stop keeping reference' }));
+
+            expect(outputPickers()).toHaveLength(0);
+        });
+    });
+
+    describe('what a save sends', () => {
+        it('sends the kept outputs and an undo that reads the action it undoes', async () => {
+            await startChain(2);
+            setUrl(0, 'https://billing.example/invoices');
+            setUrl(1, 'https://notify.example/sent');
+            keepOutput(0, 'reference');
+
+            fireEvent.click(screen.getAllByRole('button', { name: 'Add an undo' })[0]);
+            await pickFrom(screen.getByRole('combobox', { name: 'Undo action kind' }), 'VoidInvoice');
+            await pickFrom(
+                screen.getByRole('combobox', { name: 'Insert an earlier output into InvoiceId' }),
+                '{{actions.0.reference}}'
+            );
+
+            const body = await create();
+
+            expect(body.actions).toEqual([
+                {
+                    type: 'Webhook',
+                    parameters: { Url: 'https://billing.example/invoices' },
+                    capture: ['reference'],
+                    compensate: { type: 'VoidInvoice', parameters: { InvoiceId: '{{actions.0.reference}}' } },
+                },
+                { type: 'Webhook', parameters: { Url: 'https://notify.example/sent' } },
+            ]);
+        });
+
+        it('sends a workflow with neither field as it always sent it', async () => {
+            await startChain(1);
+            setUrl(0, 'https://site.example/hook');
+
+            const body = await create();
+
+            expect(body.actions).toEqual([{ type: 'Webhook', parameters: { Url: 'https://site.example/hook' } }]);
+            expect(Object.keys(body.actions[0])).toEqual(['type', 'parameters']);
+        });
+
+        it('sends no capture for a list that was filled and emptied', async () => {
+            await startChain(1);
+            setUrl(0, 'https://site.example/hook');
+            keepOutput(0, 'total');
+            fireEvent.click(screen.getByRole('button', { name: 'Stop keeping total' }));
+
+            const body = await create();
+
+            expect('capture' in body.actions[0]).toBe(false);
+        });
+
+        it('sends compensate null for an undo that was added and removed', async () => {
+            await startChain(1);
+            setUrl(0, 'https://site.example/hook');
+            fireEvent.click(screen.getByRole('button', { name: 'Add an undo' }));
+            fireEvent.click(screen.getByRole('button', { name: 'Remove the undo' }));
+
+            const body = await create();
+
+            expect(body.actions[0].compensate).toBeNull();
+        });
+
+        it('offers no Conditional as an undo', async () => {
+            await startChain(1);
+            fireEvent.click(screen.getByRole('button', { name: 'Add an undo' }));
+            fireEvent.keyDown(screen.getByRole('combobox', { name: 'Undo action kind' }), { key: 'ArrowDown' });
+
+            const options = within(await screen.findByRole('listbox')).getAllByRole('option');
+            expect(options.map((o) => o.textContent)).toEqual(['Webhook', 'VoidInvoice']);
+        });
+    });
+
+    describe('against an API from before contract 8', () => {
+        it('has no capture list and no undo, and sends the body it always sent', async () => {
+            __resetContractForTests();
+            recordContractVersion('7');
+            await startChain(1);
+            setUrl(0, 'https://site.example/hook');
+
+            expect(screen.queryByRole('button', { name: 'Keep output' })).not.toBeInTheDocument();
+            expect(screen.queryByRole('button', { name: 'Add an undo' })).not.toBeInTheDocument();
+
+            const body = await create();
+            expect(body.actions).toEqual([{ type: 'Webhook', parameters: { Url: 'https://site.example/hook' } }]);
+        });
+
+        it('drops what was entered when the API turns out to be older, so a save sends neither field', async () => {
+            await startChain(1);
+            setUrl(0, 'https://site.example/hook');
+            keepOutput(0, 'total');
+            fireEvent.click(screen.getByRole('button', { name: 'Add an undo' }));
+
+            act(() => recordContractVersion('7'));
+            expect(screen.queryByRole('button', { name: 'Keep output' })).not.toBeInTheDocument();
+
+            const body = await create();
+            expect(body.actions).toEqual([{ type: 'Webhook', parameters: { Url: 'https://site.example/hook' } }]);
+            expect('capture' in body.actions[0]).toBe(false);
+            expect('compensate' in body.actions[0]).toBe(false);
+        });
+    });
+
+    describe('removing an action that later ones read', () => {
+        it('warns, names the reader, and leaves its text alone when the author goes on', async () => {
+            await startChain(3);
+            keepOutput(0, 'total');
+            setUrl(1, '{{actions.0.total}}');
+
+            fireEvent.click(screen.getAllByRole('button', { name: 'Remove Webhook action' })[0]);
+
+            const dialog = await screen.findByRole('alertdialog');
+            expect(within(dialog).getByText(/action 2 reads \{\{actions\.0\.total\}\}/)).toBeInTheDocument();
+            expect(urls()).toHaveLength(3);
+
+            fireEvent.click(within(dialog).getByRole('button', { name: 'Remove anyway' }));
+
+            await waitFor(() => expect(urls()).toHaveLength(2));
+            expect(urls()[0]).toHaveValue('{{actions.0.total}}');
+        });
+
+        it('keeps the action when the author backs out', async () => {
+            await startChain(2);
+            keepOutput(0, 'total');
+            setUrl(1, '{{actions.0.total}}');
+
+            fireEvent.click(screen.getAllByRole('button', { name: 'Remove Webhook action' })[0]);
+            const dialog = await screen.findByRole('alertdialog');
+            fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+            await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+            expect(urls()).toHaveLength(2);
+        });
+
+        it('names a reader of a later action, which would read a different one after the move', async () => {
+            await startChain(3);
+            setUrl(2, '{{actions.1.total}}');
+
+            fireEvent.click(screen.getAllByRole('button', { name: 'Remove Webhook action' })[0]);
+
+            const dialog = await screen.findByRole('alertdialog');
+            expect(within(dialog).getByText(/action 3 reads \{\{actions\.1\.total\}\}/)).toBeInTheDocument();
+        });
+
+        it('removes at once when nothing reads it', async () => {
+            await startChain(3);
+            keepOutput(0, 'total');
+            setUrl(1, '{{actions.0.total}}');
+
+            fireEvent.click(screen.getAllByRole('button', { name: 'Remove Webhook action' })[2]);
+
+            expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+            expect(urls()).toHaveLength(2);
+        });
     });
 });

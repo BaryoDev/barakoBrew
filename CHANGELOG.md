@@ -9,6 +9,10 @@ moved. Which API a console works against is stated per release instead.
 
 ## [Unreleased]
 
+### Added
+
+- The workflow builder lets an action keep named outputs, insert an earlier action's output into a parameter from a picker, and declare what undoes it. A name the API would refuse is refused before the save. Removing an action that later ones read asks first and leaves their text as it is. A saved workflow shows what each action keeps and what undoes it. An API before contract 8 leaves all of it out.
+
 ### Changed
 
 - The quickstart starts console 1.16.0 by default.

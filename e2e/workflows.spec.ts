@@ -244,3 +244,134 @@ test('the workflows page is a list and a pane, and a recent run opens in Workflo
     await expect(page).toHaveURL(/\/workflow-runs\?run=3f2504e0-4f89-11d3-9a0c-0305e82c3301$/);
     await expect(page.getByRole('heading', { name: SAVED.name })).toBeVisible({ timeout: 15000 });
 });
+
+// Two kinds a billing module registers: one keeps a reference, the other undoes it.
+const BILLING_META = {
+    type: 'PostInvoice',
+    description: 'Post an invoice',
+    requiredParameters: ['Customer'],
+    exampleConfiguration: '{"Type":"PostInvoice","Parameters":{"Customer":"acme"}}',
+};
+const VOID_META = {
+    type: 'VoidInvoice',
+    description: 'Void an invoice',
+    requiredParameters: ['InvoiceId'],
+    exampleConfiguration: '{"Type":"VoidInvoice","Parameters":{"InvoiceId":"INV-1"}}',
+};
+const NOTIFY_META = {
+    type: 'Notify',
+    description: 'Tell the team',
+    requiredParameters: ['Message'],
+    exampleConfiguration: '{"Type":"Notify","Parameters":{"Message":"Done"}}',
+};
+
+test('a two step chain keeps an output, reads it in the next step, saves one undo, and reads back the same', async ({ page }) => {
+    await authed(page, 8);
+    await stubShell(page);
+    await stubContentTypes(page, [{ id: 's1', name: 'post', displayName: 'Post', fields: [] }]);
+    await page.route('**/api/workflows/actions', (r) =>
+        r.fulfill({ json: [BILLING_META, VOID_META, NOTIFY_META] })
+    );
+    await page.route('**/api/workflows/variables**', (r) =>
+        r.fulfill({ json: { systemVariables: [], dataFields: [] } })
+    );
+    await page.route('**/api/workflow-runs**', (r) => r.fulfill({ json: pageOf([]) }));
+
+    // The API answers a save with what it stored, and the list with the same.
+    let stored: Record<string, unknown> | null = null;
+    let created: unknown = null;
+    await page.route(/\/api\/workflows(\?|$)/, (r) => {
+        if (r.request().method() === 'POST') {
+            created = r.request().postDataJSON();
+            stored = { ...(created as object), id: 'wf-chain', enabled: true };
+            return r.fulfill({ json: stored });
+        }
+        return r.fulfill({ json: pageOf(stored ? [stored] : []) });
+    });
+
+    await page.goto('/workflows/new');
+    await page.getByLabel('Name').fill('Bill and tell');
+    await page.getByRole('combobox', { name: /When an entry of type/ }).click();
+    await page.getByRole('option', { name: 'Post' }).click();
+
+    // Step 1 keeps a reference and is undone by voiding the invoice it made.
+    await page.getByRole('button', { name: 'Add PostInvoice' }).click();
+    await page.getByLabel(/^Customer/).fill('acme');
+    await page.getByLabel(/Outputs this action keeps/).fill('invoiceId');
+    await page.getByRole('button', { name: 'Keep output' }).click();
+    await expect(page.getByRole('list', { name: 'Kept outputs' })).toContainText('invoiceId');
+    await page.getByRole('button', { name: 'Add an undo' }).click();
+    await page.getByRole('combobox', { name: 'Undo action kind' }).click();
+    await page.getByRole('option', { name: 'VoidInvoice' }).click();
+    await page.getByRole('combobox', { name: 'Insert an earlier output into InvoiceId' }).click();
+    await page.getByRole('option', { name: '{{actions.0.invoiceId}}' }).click();
+    await expect(page.getByLabel(/^InvoiceId/)).toHaveValue('{{actions.0.invoiceId}}');
+
+    // Step 2 reads it. The first step has no picker, since nothing runs before it.
+    await expect(page.getByRole('combobox', { name: /Insert an earlier output into (Customer|Message)/ })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Add Notify' }).click();
+    await page.getByRole('combobox', { name: 'Insert an earlier output into Message' }).click();
+    await page.getByRole('option', { name: '{{actions.0.invoiceId}}' }).click();
+    await expect(page.getByLabel(/^Message/)).toHaveValue('{{actions.0.invoiceId}}');
+
+    await page.getByRole('button', { name: 'Create workflow' }).click();
+    await expect(page).toHaveURL(/\/workflows$/);
+
+    expect(created).toEqual({
+        name: 'Bill and tell',
+        triggerContentType: 'post',
+        triggerEvent: 'Created',
+        conditions: {},
+        actions: [
+            {
+                type: 'PostInvoice',
+                parameters: { Customer: 'acme' },
+                capture: ['invoiceId'],
+                compensate: { type: 'VoidInvoice', parameters: { InvoiceId: '{{actions.0.invoiceId}}' } },
+            },
+            { type: 'Notify', parameters: { Message: '{{actions.0.invoiceId}}' } },
+        ],
+    });
+
+    // Read back from what the API stored: the same capture and undo.
+    await page.goto('/workflows/wf-chain');
+    await expect(page.getByText('Kept outputs: invoiceId')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText('Undo: VoidInvoice')).toBeVisible();
+    await expect(page.getByText('InvoiceId: {{actions.0.invoiceId}}')).toBeVisible();
+    await expect(page.locator('dd', { hasText: '{{actions.0.invoiceId}}' })).toHaveCount(1);
+});
+
+test('a name the API would refuse is refused before the save, and the page does not send it', async ({ page }) => {
+    await authed(page, 8);
+    await stubShell(page);
+    await stubContentTypes(page, [{ id: 's1', name: 'post', displayName: 'Post', fields: [] }]);
+    await page.route('**/api/workflows/actions', (r) => r.fulfill({ json: [BILLING_META] }));
+    await page.route('**/api/workflows/variables**', (r) =>
+        r.fulfill({ json: { systemVariables: [], dataFields: [] } })
+    );
+
+    await page.goto('/workflows/new');
+    await page.getByRole('button', { name: 'Add PostInvoice' }).click();
+    await page.getByLabel(/Outputs this action keeps/).fill('invoice id');
+    await page.getByRole('button', { name: 'Keep output' }).click();
+
+    await expect(page.getByRole('alert')).toContainText('An output name is letters, digits and underscores, at most 64 characters');
+    await expect(page.getByRole('list', { name: 'Kept outputs' })).toHaveCount(0);
+});
+
+test('an API from before contract 8 gets no capture list and no undo', async ({ page }) => {
+    await authed(page, 7);
+    await stubShell(page);
+    await stubContentTypes(page, [{ id: 's1', name: 'post', displayName: 'Post', fields: [] }]);
+    await page.route('**/api/workflows/actions', (r) => r.fulfill({ json: [BILLING_META] }));
+    await page.route('**/api/workflows/variables**', (r) =>
+        r.fulfill({ json: { systemVariables: [], dataFields: [] } })
+    );
+
+    await page.goto('/workflows/new');
+    await page.getByRole('button', { name: 'Add PostInvoice' }).click();
+
+    await expect(page.getByLabel(/^Customer/)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Keep output' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Add an undo' })).toHaveCount(0);
+});

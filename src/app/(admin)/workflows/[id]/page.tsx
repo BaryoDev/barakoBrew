@@ -8,6 +8,7 @@ import { PageHeader } from '@/components/patterns/page-header';
 import { StatusBadge } from '@/components/patterns/status-badge';
 import { TableSkeleton } from '@/components/patterns/table-skeleton';
 import { EmptyState } from '@/components/patterns/empty-state';
+import { SavedActionExtras } from '@/components/workflow/saved-action-extras';
 import { ActionIcon } from '@/components/workflow/action-icon';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -120,6 +121,7 @@ export default function WorkflowDetailPage({ params }: { params: Promise<{ id: s
                         Secret: set, not shown
                       </p>
                     )}
+                    <SavedActionExtras action={action} />
                   </li>
                 ))}
               </ol>
