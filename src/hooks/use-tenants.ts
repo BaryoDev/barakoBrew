@@ -1,7 +1,7 @@
 'use client';
 
 import { useSyncExternalStore } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import axios from 'axios';
 import { api, apiErrorMessage, tokenStore, subscribeToAuth, tenantOfToken, type Paginated } from '@/lib/api';
 import { tenantWriteBody, type Tenant, type TenantWrite } from '@/types/tenant';
@@ -56,11 +56,34 @@ export function useCreateTenant() {
   });
 }
 
+/** Where the signed-in person's own memberships are cached. */
+export const MY_TENANTS_KEY = ['me', 'tenants'] as const;
+
+const isMyTenants = (key: QueryKey) => key.length === MY_TENANTS_KEY.length && key.every((part, i) => part === MY_TENANTS_KEY[i]);
+
+/**
+ * Throws away everything cached for the tenant the caller just left, so none of it can be drawn
+ * under the next one. Most keys do not carry the tenant, so this works from what is cached rather
+ * than from a list of keys, and a key added later is covered with no change here.
+ *
+ * Run it after the new token is stored and in the same turn: the reset cancels what is in flight
+ * (an answer for the old tenant is dropped when it arrives, never cached) and refetches what is on
+ * screen, and that refetch has to go out with the new tenant's header. A reset query has no data, so
+ * a screen shows its loading or error state, not the old rows.
+ *
+ * The caller's memberships are the one thing kept: they belong to the person, the tenant switcher
+ * draws nothing without them, and they are read again in the background.
+ */
+export function dropCachedTenantData(queryClient: QueryClient) {
+  void queryClient.resetQueries({ predicate: (query) => !isMyTenants(query.queryKey) });
+  void queryClient.invalidateQueries({ queryKey: MY_TENANTS_KEY, exact: true });
+}
+
 /** The tenants the signed-in user belongs to (their active memberships). Empty on a single-tenant
  * deployment or for a user with no memberships. */
 export function useMyTenants() {
   return useQuery({
-    queryKey: ['me', 'tenants'],
+    queryKey: MY_TENANTS_KEY,
     queryFn: async () => (await api.get<Paginated<TenantSummary>>('/api/me/tenants')).data.items,
     staleTime: 5 * 60 * 1000,
   });
@@ -92,11 +115,10 @@ export function useSwitchTenant() {
     mutationFn: async (slug: string) => {
       const { data } = await api.post<SwitchResponse>('/api/me/switch', switchTenantBody(slug));
       tokenStore.set(data.token);
+      // Right after the token and before anything else can run, so no request leaves for the new
+      // tenant with the old one's answers still cached.
+      dropCachedTenantData(queryClient);
       return data;
-    },
-    onSuccess: () => {
-      // Everything is tenant-scoped — drop all cached data so it refetches under the new tenant.
-      queryClient.invalidateQueries();
     },
   });
 }

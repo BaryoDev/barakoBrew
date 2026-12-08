@@ -22,6 +22,10 @@ moved. Which API a console works against is stated per release instead.
 - The tenants table lists Tenant first, then Status, and its Site mode column is now Mode. The rail's Save stays disabled until something has changed.
 - The quickstart starts console 1.16.0 by default.
 
+### Fixed
+
+- Switching tenant drops everything the console had cached for the tenant you left, except your own list of tenants. Before, the Requests list and the connector picker kept showing the previous tenant's rows until the new answer arrived, and for as long as it took to fail. An answer still on its way for the old tenant is dropped when it lands.
+
 ## [1.16.0] - 2026-12-05
 
 **Speaks API contracts 1 to 17, which covers barakoCMS 4.0.1 to 5.10.0.** On barakoCMS 5.0.0 and later, Settings export and import go through the config routes and need the `manage_config` capability (import also needs `import_content`), so a role that could import in 1.15.0 may see the buttons disabled.
