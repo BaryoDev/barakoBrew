@@ -687,11 +687,10 @@ export interface LivePause {
  * reported only if the poll can see it, and the merge then removes it. When the API sends no cursor
  * (before barakoCMS#1164) the poll reads the current page again instead.
  *
- * The tenant is the last part of the key. Switching tenant invalidates every query, and an
- * invalidated query keeps its rows on screen while the refetch runs, so without it the first
- * tenant's runs would sit in the list until the second tenant's arrived. Under a key the new
- * tenant has never used there is nothing to keep. It goes last so the prefixes the retry hook
- * invalidates on still find it.
+ * The tenant is the last part of the key. Switching tenant empties the cache, and the list then
+ * reads under a key the new tenant owns, so a run list read under one tenant is never filed under
+ * another's key and the cursor and polled copies start fresh. It goes last so the prefixes the retry
+ * hook invalidates on still find it.
  */
 export function useWorkflowRuns(query: WorkflowRunsQuery, options: { live?: boolean } = {}) {
   const params = runListParams(query);

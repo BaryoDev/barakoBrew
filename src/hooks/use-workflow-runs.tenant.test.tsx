@@ -80,7 +80,8 @@ describe('the run caches across a tenant switch', () => {
     const client = renderWith(<List />);
     await screen.findByText('Announce for acme');
 
-    // What useSwitchTenant does, in its order: the token first, then every query invalidated.
+    // The token changes and the queries are read again. Only the key's own tenant is under test
+    // here; emptying the cache on a switch is tested in use-tenants.switch.test.tsx.
     act(() => tokenStore.set(tokenFor('globex')));
     act(() => void client.invalidateQueries());
 

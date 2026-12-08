@@ -113,7 +113,8 @@ describe('the preview across a tenant switch', () => {
         fireEvent.click(await screen.findByRole('button', { name: 'Preview' }));
         await screen.findByText('a@acme.example');
 
-        // What useSwitchTenant does, in its order: the token first, then every query invalidated.
+        // The token changes and the queries are read again. Only the key's own tenant is under test
+        // here; emptying the cache on a switch is tested in src/hooks/use-tenants.switch.test.tsx.
         act(() => tokenStore.set(tokenFor('globex')));
         act(() => void client.invalidateQueries());
 

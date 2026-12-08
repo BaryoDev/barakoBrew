@@ -144,13 +144,23 @@ api.interceptors.request.use((config) => {
 // concurrent 401s share one refresh call and don't trip reuse detection.
 let refreshPromise: Promise<string | null> | null = null;
 
-async function refreshAccessToken(): Promise<string | null> {
-    try {
-        // Carry the current tenant into the refresh: the API mints the new token for the tenant in
-        // X-Tenant, so without it a refreshed token would silently revert to the default tenant and
-        // lose the club the user switched into.
-        const tenant = tenantOfToken(tokenStore.token);
+/** True when the token in the store no longer names `tenant`, the tenant a refresh started under. */
+function sessionMoved(tenant: string | null): boolean {
+    return tenantOfToken(tokenStore.token) !== tenant;
+}
 
+/** The tenant of the bearer token a request was sent with. */
+function tenantOfBearer(config: { headers?: { Authorization?: unknown } }): string | null {
+    const header = config.headers?.Authorization;
+    return typeof header === 'string' ? tenantOfToken(header.replace(/^Bearer /, '')) : null;
+}
+
+async function refreshAccessToken(): Promise<string | null> {
+    // Carry the current tenant into the refresh: the API mints the new token for the tenant in
+    // X-Tenant, so without it a refreshed token would silently revert to the default tenant and
+    // lose the club the user switched into.
+    const tenant = tenantOfToken(tokenStore.token);
+    try {
         // No body and withCredentials, so the httpOnly cookie carries the refresh token. This code
         // cannot read it, which is the entire point: an XSS arriving after sign-in has nothing to
         // steal. The response still contains a refresh token for non-browser callers, and it is
@@ -164,12 +174,18 @@ async function refreshAccessToken(): Promise<string | null> {
         // recurse through the 401 handler below. That also means it misses the interceptor that
         // records the contract version, and it is often the very first request a page makes.
         recordContractVersion(response.headers?.[CONTRACT_HEADER]);
+        // The answer is for the tenant this refresh started under. If a switch or a sign-out has
+        // changed the token since, storing it would put the old tenant's token back under the new
+        // tenant's cache.
+        if (sessionMoved(tenant)) return null;
         tokenStore.set(response.data.token);
         return response.data.token as string;
     } catch (error) {
         if (axios.isAxiosError(error) && error.response) {
             recordContractVersion(error.response.headers?.[CONTRACT_HEADER]);
         }
+        // A refusal for the old tenant says nothing about the session the tab holds now.
+        if (sessionMoved(tenant)) return null;
         tokenStore.clear();
         return null;
     }
@@ -263,11 +279,19 @@ api.interceptors.response.use(
             !original.url?.includes('/api/auth/')
         ) {
             original._retried = true;
-            const token = await refreshSession();
+            let token = await refreshSession();
+            // A refresh dropped because the tenant changed under it leaves a live session in the
+            // store. If this request was sent under the tenant held now, the refresh it joined was
+            // for another one and said nothing about its token, so it gets one of its own.
+            if (!token && tokenStore.token && tenantOfBearer(original) === tenantOfToken(tokenStore.token)) {
+                token = await refreshSession();
+            }
             if (token) {
                 original.headers.Authorization = `Bearer ${token}`;
                 return api(original);
             }
+            // Still holding a session: not a sign-out, so the request fails and the page stays.
+            if (tokenStore.token) return Promise.reject(error);
             const login = `${process.env.NEXT_PUBLIC_BASE_PATH ?? ''}/login`;
             if (!window.location.pathname.startsWith(login)) {
                 window.location.href = login;
