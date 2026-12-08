@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import {
@@ -11,9 +11,26 @@ import {
 } from '@/hooks/use-workflows';
 import { useSchemas } from '@/hooks/use-schemas';
 import { apiErrorMessage } from '@/lib/api';
-import { parameterFields, withoutBlankOptional } from '@/lib/workflow-parameters';
+import { withoutBlankOptional } from '@/lib/workflow-parameters';
 import { useCredentialNameParts } from '@/hooks/use-meta';
-import { groupActions, OTHER_ACTION_GROUP } from '@/lib/workflow-action-groups';
+import { groupActions } from '@/lib/workflow-action-groups';
+import {
+  getContractServerState,
+  getContractState,
+  isBelowContract,
+  subscribeToContract,
+} from '@/lib/api-contract';
+import {
+  describeReaders,
+  offeredOutputs,
+  OUTPUTS_CONTRACT,
+  readersAfterRemoving,
+  readersOfOutput,
+  readsOutputs,
+  withOutputFields,
+  type AffectedReader,
+  type ScansParameter,
+} from '@/lib/workflow-outputs';
 import type {
   TriggerEvent,
   WorkflowAction,
@@ -27,15 +44,17 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { TemplateVariablesHelp } from '@/components/workflow/template-variables-help';
-import { RequestParameterField } from '@/components/workflow/request-parameter-field';
+import { ActionKindSelect } from '@/components/workflow/action-kind-select';
+import { ActionParameterFields } from '@/components/workflow/action-parameter-fields';
+import { CaptureList } from '@/components/workflow/capture-list';
+import { UndoForm } from '@/components/workflow/undo-form';
+import { ConfirmDialog } from '@/components/patterns/confirm-dialog';
 import { EmailTemplatePicker, takesTemplate } from '@/components/workflow/email-template-picker';
 import { TEMPLATE_PARAMETER } from '@/types/email-template';
 import {
   Select,
   SelectContent,
-  SelectGroup,
   SelectItem,
-  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
@@ -57,6 +76,16 @@ export default function NewWorkflowPage() {
   const [triggerEvent, setTriggerEvent] = useState<TriggerEvent>('Created');
   const [conditions, setConditions] = useState<{ field: string; value: string }[]>([]);
   const [actions, setActions] = useState<WorkflowAction[]>([]);
+  // One id per action, so a row keeps its own typed text when the ones above it come and go. Kept
+  // beside the actions and never sent.
+  const [rowIds, setRowIds] = useState<number[]>([]);
+  const nextRowId = useRef(0);
+  const [removal, setRemoval] = useState<Removal | null>(null);
+
+  // An API before the contract that carries capture and compensate has no field for either, so the
+  // controls are not offered and a save sends neither.
+  const contract = useSyncExternalStore(subscribeToContract, getContractState, getContractServerState);
+  const outputsSupported = !isBelowContract(contract, OUTPUTS_CONTRACT);
 
   const { data: variables } = useWorkflowVariables(triggerContentType || undefined);
 
@@ -72,13 +101,19 @@ export default function NewWorkflowPage() {
     conditions: Object.fromEntries(
       conditions.filter((c) => c.field.trim()).map((c) => [c.field.trim(), c.value])
     ),
-    actions: actions.map((a) => ({
-      ...a,
-      parameters: withoutBlankOptional(
-        withoutTemplateCovered(a),
-        actionTypes?.find((m) => m.type === a.type)
-      ),
-    })),
+    actions: actions.map((a) =>
+      withOutputFields(
+        {
+          ...a,
+          parameters: withoutBlankOptional(
+            withoutTemplateCovered(a),
+            actionTypes?.find((m) => m.type === a.type)
+          ),
+        },
+        actionTypes?.find((m) => m.type === a.compensate?.type),
+        outputsSupported
+      )
+    ),
   });
 
   const canSave = name.trim() && triggerContentType && actions.length > 0;
@@ -86,7 +121,9 @@ export default function NewWorkflowPage() {
   const addAction = (type: string) => {
     const meta = actionTypes?.find((a) => a.type === type);
     const parameters = Object.fromEntries((meta?.requiredParameters ?? []).map((p) => [p, '']));
+    const rowId = nextRowId.current++;
     setActions((prev) => [...prev, { type, parameters }]);
+    setRowIds((prev) => [...prev, rowId]);
   };
 
   // Subject and Body stay in state while a template is chosen, so choosing none brings back what was
@@ -112,6 +149,38 @@ export default function NewWorkflowPage() {
     setActions((prev) =>
       prev.map((a, i) => (i === index ? { ...a, parameters: { ...a.parameters, [key]: value } } : a))
     );
+  };
+
+  const patchAction = (index: number, patch: Partial<WorkflowAction>) =>
+    setActions((prev) => prev.map((a, i) => (i === index ? { ...a, ...patch } : a)));
+
+  const removeAction = (index: number) => {
+    setActions((prev) => prev.filter((_, j) => j !== index));
+    setRowIds((prev) => prev.filter((_, j) => j !== index));
+  };
+
+  // Only what the API reads outputs in, and the page sends, counts as a reader.
+  const scans: ScansParameter = (type, parameter, parameters, undo) => {
+    const meta = actionTypes?.find((m) => m.type === type);
+    if (!readsOutputs(type, parameter, meta)) return false;
+    const holder = { type, parameters };
+    return undo || !templateCovers(holder, meta, parameter);
+  };
+
+  // Text that reads the removed action, or one after it, keeps its number and so reads another
+  // action or none. It is not rewritten: the author is told which and decides.
+  const requestRemoval = (index: number) => {
+    const readers = readersAfterRemoving(actions, index, scans);
+    if (readers.length === 0) removeAction(index);
+    else setRemoval({ kind: 'action', index, readers });
+  };
+
+  // The same for a kept name that a parameter reads: without it, that text reads nothing.
+  const requestNameRemoval = (index: number, name: string) => {
+    const readers = readersOfOutput(actions, index, name, scans);
+    if (readers.length === 0) {
+      patchAction(index, { capture: (actions[index].capture ?? []).filter((n) => n !== name) });
+    } else setRemoval({ kind: 'name', index, name, readers });
   };
 
   const validate = () => {
@@ -269,29 +338,14 @@ export default function NewWorkflowPage() {
                   <p className="text-muted-foreground text-xs">
                     Actions run in order. Parameters accept {'{{variables}}'} from the entry.
                   </p>
-                  <Select value="" onValueChange={addAction}>
-                    <SelectTrigger size="sm" className="w-40" aria-label="Add an action">
-                      <SelectValue placeholder="Add an action" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {actionGroups.length === 1 && actionGroups[0].name === OTHER_ACTION_GROUP
-                        ? actionGroups[0].actions.map((meta) => (
-                            <SelectItem key={meta.type} value={meta.type}>
-                              {meta.type}
-                            </SelectItem>
-                          ))
-                        : actionGroups.map((group) => (
-                            <SelectGroup key={group.name}>
-                              <SelectLabel>{group.name}</SelectLabel>
-                              {group.actions.map((meta) => (
-                                <SelectItem key={meta.type} value={meta.type}>
-                                  {meta.type}
-                                </SelectItem>
-                              ))}
-                            </SelectGroup>
-                          ))}
-                    </SelectContent>
-                  </Select>
+                  <ActionKindSelect
+                    groups={actionGroups}
+                    value=""
+                    placeholder="Add an action"
+                    label="Add an action"
+                    className="w-40"
+                    onPick={addAction}
+                  />
                 </div>
 
                 {actions.length === 0 && (
@@ -303,7 +357,7 @@ export default function NewWorkflowPage() {
                 {actions.map((action, i) => {
                   const meta = actionTypes?.find((a) => a.type === action.type);
                   return (
-                    <div key={i} className="space-y-3 rounded-lg border p-4">
+                    <div key={rowIds[i]} className="space-y-3 rounded-lg border p-4">
                       <div className="flex items-center justify-between">
                         <span className="flex items-center gap-2 text-sm font-medium">
                           <ActionIcon type={action.type} className="text-primary size-4" />
@@ -314,7 +368,7 @@ export default function NewWorkflowPage() {
                           variant="ghost"
                           size="icon"
                           aria-label={`Remove ${action.type} action`}
-                          onClick={() => setActions((prev) => prev.filter((_, j) => j !== i))}
+                          onClick={() => requestRemoval(i)}
                         >
                           <IconTrash className="size-3.5" />
                         </Button>
@@ -331,48 +385,17 @@ export default function NewWorkflowPage() {
                           onChange={(template) => setActionTemplate(i, template)}
                         />
                       )}
-                      {parameterFields(meta, action.parameters, credentialParts)
-                        .filter((field) => !templateCovers(action, meta, field.name))
-                        .map((field) => {
-                          const id = `action-${i}-${field.name}`;
-                          if (isRequestPicker(action.type, field.name))
-                            return (
-                              <RequestParameterField
-                                key={field.name}
-                                id={id}
-                                value={action.parameters[field.name] ?? ''}
-                                onChange={(value) => setActionParam(i, field.name, value)}
-                              />
-                            );
-                          return (
-                            <div key={field.name} className="space-y-1.5">
-                              <Label htmlFor={id} className="text-xs">
-                                {field.name}{' '}
-                                {!field.required && (
-                                  <span className="text-muted-foreground font-normal">
-                                    (optional)
-                                  </span>
-                                )}
-                              </Label>
-                              <Input
-                                id={id}
-                                type={field.secret ? 'password' : 'text'}
-                                autoComplete={field.secret ? 'new-password' : undefined}
-                                spellCheck={field.secret ? false : undefined}
-                                aria-describedby={field.secret ? `${id}-hint` : undefined}
-                                value={action.parameters[field.name] ?? ''}
-                                className="font-mono text-xs"
-                                onChange={(e) => setActionParam(i, field.name, e.target.value)}
-                              />
-                              {field.secret && (
-                                <p id={`${id}-hint`} className="text-muted-foreground text-xs">
-                                  Stored encrypted and never shown again, so keep a copy for the
-                                  receiving end.
-                                </p>
-                              )}
-                            </div>
-                          );
-                        })}
+                      <ActionParameterFields
+                        idPrefix={`action-${i}`}
+                        place={`action ${i + 1}`}
+                        actionType={action.type}
+                        meta={meta}
+                        parameters={action.parameters}
+                        credentialParts={credentialParts}
+                        outputs={offeredOutputs(actions, i)}
+                        hidden={(name) => templateCovers(action, meta, name)}
+                        onParam={(key, value) => setActionParam(i, key, value)}
+                      />
                       <div className="flex items-center gap-2.5">
                         <Checkbox
                           id={`action-${i}-halt`}
@@ -396,6 +419,26 @@ export default function NewWorkflowPage() {
                           Stop the actions after this one if it fails
                         </Label>
                       </div>
+                      {outputsSupported && (
+                        <>
+                          <CaptureList
+                            id={`action-${i}-capture`}
+                            position={i}
+                            capture={action.capture ?? []}
+                            onChange={(capture) => patchAction(i, { capture })}
+                            onRemove={(kept) => requestNameRemoval(i, kept)}
+                          />
+                          <UndoForm
+                            id={`action-${i}`}
+                            position={i}
+                            catalog={actionTypes ?? []}
+                            credentialParts={credentialParts}
+                            outputs={offeredOutputs(actions, i, true)}
+                            value={action.compensate ?? null}
+                            onChange={(compensate) => patchAction(i, { compensate })}
+                          />
+                        </>
+                      )}
                     </div>
                   );
                 })}
@@ -478,17 +521,44 @@ export default function NewWorkflowPage() {
           <TemplateVariablesHelp variables={variables} />
         </aside>
       </div>
+
+      <ConfirmDialog
+        open={removal !== null}
+        onOpenChange={(open) => !open && setRemoval(null)}
+        title={removalTitle(removal)}
+        description={removal ? removalText(removal, actions) : ''}
+        confirmLabel={removal?.kind === 'name' ? 'Stop keeping it' : 'Remove anyway'}
+        destructive
+        onConfirm={() => {
+          if (removal?.kind === 'action') removeAction(removal.index);
+          if (removal?.kind === 'name') {
+            const kept = actions[removal.index].capture ?? [];
+            patchAction(removal.index, { capture: kept.filter((n) => n !== removal.name) });
+          }
+          setRemoval(null);
+        }}
+      />
     </>
   );
 }
 
-/**
- * The Request action names a request definition by slug, and the definition holds the HTTP call
- * itself. Keyed on the core kind, so a module action with a parameter of the same name keeps a
- * plain input.
- */
-function isRequestPicker(actionType: string, parameter: string) {
-  return actionType === 'Request' && parameter === 'Request';
+/** What is waiting on the author's word: an action to remove, or a kept name to stop keeping. */
+type Removal =
+  | { kind: 'action'; index: number; readers: AffectedReader[] }
+  | { kind: 'name'; index: number; name: string; readers: AffectedReader[] };
+
+function removalTitle(removal: Removal | null): string {
+  if (!removal) return 'Remove action?';
+  return removal.kind === 'action'
+    ? `Remove action ${removal.index + 1}?`
+    : `Stop keeping ${removal.name} in action ${removal.index + 1}?`;
+}
+
+function removalText(removal: Removal, actions: WorkflowAction[]): string {
+  const readers = describeReaders(removal.readers, actions);
+  return removal.kind === 'action'
+    ? `Later actions read from it or from the ones after it, and their text keeps its numbers, so it will read another action or none: ${readers}.`
+    : `These read it, and their text is not changed, so they will read nothing: ${readers}.`;
 }
 
 function withoutTemplateCovered(action: WorkflowAction): Record<string, string> {
