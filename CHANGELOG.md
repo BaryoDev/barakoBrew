@@ -11,6 +11,7 @@ moved. Which API a console works against is stated per release instead.
 
 ### Added
 
+- The request editor picks a named query from the tenant's queries, with None to clear it. A saved slug that is not in the list stays selected and is marked not found. Where the query list cannot be read the saved slug is shown read-only and goes back unchanged. The notes saying a template cannot read a query are gone.
 - The workflow builder lets an action keep named outputs, insert an earlier action's output into a parameter from a picker, and declare what undoes it. A name the API would refuse is refused before the save. Removing an action, or a kept name, that later ones read asks first and leaves their text as it is. A saved workflow shows what each action keeps and what undoes it. An API before contract 8 leaves all of it out.
 
 ### Changed
