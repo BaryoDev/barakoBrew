@@ -1,12 +1,12 @@
 'use client';
 
-import { useState } from 'react';
 import Link from 'next/link';
 import { Skeleton } from '@/components/ui/skeleton';
 import { IconArrowRight } from '@/components/icons';
-import { useEntrySample, useRunSample } from '@/hooks/use-overview';
+import { useRunSample } from '@/hooks/use-overview';
+import { useEntryWindow, type EntryCount } from '@/hooks/use-entry-window';
 import { useRunWindow, type RunCount } from '@/hooks/use-run-window';
-import { changeBetween, changeOver, sparkBars, type Change, type Range, type Sample } from '@/lib/overview';
+import { changeBetween, type Change, type Range } from '@/lib/overview';
 import { cn } from '@/lib/utils';
 
 export type StatTone = 'normal' | 'alert';
@@ -15,7 +15,7 @@ export interface StatCardProps {
   label: string;
   href: string;
   /** `unknown` is a number the API did not give (no route, not allowed, older API): never a zero. */
-  state: 'loading' | 'error' | 'unknown' | 'ready';
+  state: 'loading' | 'unknown' | 'ready';
   value?: number;
   /** Rows per slice of the range, oldest first. Empty or absent draws no bars. */
   bars?: readonly number[];
@@ -62,7 +62,7 @@ export function StatCard({ label, href, state, value, bars, change, caption, ton
   const changeText = caption && change ? change.text.charAt(0).toLowerCase() + change.text.slice(1) : change?.text;
   const captionText = [caption, changeText].filter(Boolean).join(', ') || undefined;
   const shown =
-    state === 'loading' ? 'loading' : state === 'error' ? 'could not load' : state === 'unknown' ? 'unknown' : String(value);
+    state === 'loading' ? 'loading' : state === 'unknown' ? 'unknown' : String(value);
   // The source sentence is the tooltip, which a screen reader reads as the description, so the name
   // carries only the short source that is on the card.
   const name = [label, shown, state === 'ready' ? captionText : state === 'unknown' ? reason : undefined, source]
@@ -97,7 +97,7 @@ export function StatCard({ label, href, state, value, bars, change, caption, ton
       <span className="grid gap-1.5">
         {state === 'loading' ? (
           <Skeleton className="h-8 w-14" />
-        ) : state === 'error' || state === 'unknown' ? (
+        ) : state === 'unknown' ? (
           <span className="font-display text-[32px] leading-none font-semibold" aria-hidden>
             {'—'}
           </span>
@@ -106,11 +106,7 @@ export function StatCard({ label, href, state, value, bars, change, caption, ton
             {value}
           </span>
         )}
-        {state === 'error' ? (
-          <span role="alert" className="text-destructive text-[12.5px] font-semibold">
-            Could not load
-          </span>
-        ) : state === 'unknown' ? (
+        {state === 'unknown' ? (
           <span className="grid gap-0.5">
             <span className="text-muted-foreground text-[12.5px] font-semibold">Unknown</span>
             {reason && <span className="text-muted-foreground text-[11.5px]">{reason}</span>}
@@ -127,35 +123,31 @@ export function StatCard({ label, href, state, value, bars, change, caption, ton
   );
 }
 
-function fromSample(sample: Sample | undefined, range: Range, now: number) {
-  if (!sample) return { bars: undefined, change: null };
-  return { bars: sparkBars(sample.rows, range, now), change: changeOver(sample, range, now) };
-}
-
 /**
- * Published and Drafts read the totals of their lists, with bars and a change drawn from the newest
- * page of each. Workflow runs and Failures read the run counts of the range from one request to
- * GET /api/workflow-runs, with the bars from its series and the change against the window before it.
- * Each of those two is unknown when that read is missing, refused, failing or from a core that
- * does not count a window, and the other cards go on as they are.
+ * Published and Drafts read the entry counts of the range from one request to
+ * GET /api/contents/counts, and Workflow runs and Failures read the run counts of the range from one
+ * request to GET /api/workflow-runs. Each pair has the bars from the series of its read. The run
+ * cards also have the change against the window before it. The entry cards have none: core's earlier
+ * window counts entries by the status they have now, so an older group has had more time to be
+ * published and the two numbers do not compare. A pair is unknown when its read is
+ * missing, refused, failing or from a core that does not count a window, and the other pair goes on.
+ * An entry count says why when it is unknown.
  *
- * Core removes old runs, so a window can be partly gone, and a count of what is left is a different
- * number from a count of the range. A card whose window is not whole is unknown, with the reason
- * core's retention gives, and no change is drawn against an earlier window that is not whole.
+ * Core removes old runs, so a run window can be partly gone, and a count of what is left is a
+ * different number from a count of the range. A run card whose window is not whole is unknown, with
+ * the reason core's retention gives, and no change is drawn against an earlier window that is not
+ * whole. Entries are not removed, so an entry count has no such case.
  */
-export function StatCards({ range, now: fixedNow }: { range: Range; now?: number }) {
-  const [mounted] = useState(() => Date.now());
-  const now = fixedNow ?? mounted;
-  const published = useEntrySample('Published');
-  const drafts = useEntrySample('Draft');
+export function StatCards({ range }: { range: Range }) {
+  const entries = useEntryWindow(range);
   const counts = useRunWindow(range);
   // Only to pick which status the Failures card opens. The number on the card is the window's. The
   // reads are the ones Needs you makes, so they are shared.
   const failedRuns = useRunSample('Failed');
   const partialRuns = useRunSample('PartiallyFailed');
 
-  const stateOf = (q: { isError: boolean; data: Sample | undefined }) =>
-    q.isError ? 'error' : q.data ? 'ready' : 'loading';
+  const entryState = (count: EntryCount | undefined) =>
+    entries.isError || (count && !count.known) ? 'unknown' : entries.data ? 'ready' : 'loading';
   // A number the window did not give is unknown whatever the reason: route, permission, older core,
   // or runs that retention removed.
   const windowState = (count: RunCount | undefined) =>
@@ -165,8 +157,17 @@ export function StatCards({ range, now: fixedNow }: { range: Range; now?: number
         ? 'ready'
         : 'loading';
 
-  const pub = fromSample(published.data, range, now);
-  const dra = fromSample(drafts.data, range, now);
+  const publishedCount = entries.data?.published;
+  const draftCount = entries.data?.drafts;
+  const pub = publishedCount?.known ? publishedCount : undefined;
+  const dra = draftCount?.known ? draftCount : undefined;
+  // A read that failed has no counts to say why, so it says so.
+  const entryReason = (c: EntryCount | undefined) => (c && !c.known ? c.reason : entries.isError ? 'The entry counts could not be read' : undefined);
+  // Types core could not count are left out of both numbers, and the card says which.
+  const left = entries.data?.uncountedTypes ?? [];
+  const leftOut = left.length > 0 ? ` Core left out ${left.length === 1 ? 'a type' : 'types'} it could not count: ${left.join(', ')}.` : '';
+  // Said on the card, so it is in the name of the link too, because a number that leaves types out is not the whole.
+  const notCounted = left.length > 0 ? `, ${left.length} ${left.length === 1 ? 'type' : 'types'} not counted` : '';
   const counted = counts.data?.available ? counts.data : undefined;
   const known = (c: RunCount | undefined) => (c?.known ? c : undefined);
   const runs = known(counted?.runs);
@@ -181,22 +182,22 @@ export function StatCards({ range, now: fixedNow }: { range: Range; now?: number
       <StatCard
         label="Published"
         href="/content?status=Published"
-        state={stateOf(published)}
-        value={published.data?.totalItems}
-        bars={pub.bars}
-        change={pub.change}
-        source="Entries list"
-        sourceNote="From the entries list: every entry with status Published."
+        state={entryState(publishedCount)}
+        value={pub?.current}
+        bars={pub?.bars}
+        reason={entryReason(publishedCount)}
+        source={`Created in ${range} days, now published${notCounted}`}
+        sourceNote={`From the entry counts for the last ${range} days: entries created in that time that are now Published. Counts the entries you may read. The list this card opens shows every Published entry.${leftOut}`}
       />
       <StatCard
         label="Drafts"
         href="/content?status=Draft"
-        state={stateOf(drafts)}
-        value={drafts.data?.totalItems}
-        bars={dra.bars}
-        change={dra.change}
-        source="Entries list"
-        sourceNote="From the entries list: every entry with status Draft."
+        state={entryState(draftCount)}
+        value={dra?.current}
+        bars={dra?.bars}
+        reason={entryReason(draftCount)}
+        source={`Created in ${range} days, still a draft${notCounted}`}
+        sourceNote={`From the entry counts for the last ${range} days: entries created in that time that are still Draft. Scheduled entries are not counted. Counts the entries you may read. The list this card opens shows every Draft entry.${leftOut}`}
       />
       <StatCard
         label="Workflow runs"

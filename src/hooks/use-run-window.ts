@@ -5,23 +5,9 @@ import { z } from 'zod';
 import { api, isForbidden, isNotFound, paginatedSchema, parseResponse } from '@/lib/api';
 import { canonicalCounts } from '@/hooks/use-workflow-runs';
 import { useCurrentTenant } from '@/hooks/use-tenants';
-import { BAR_DAYS, binBuckets, keptSince, type Range } from '@/lib/overview';
+import { BAR_DAYS, binBuckets, keptSince, windowParams, type Range } from '@/lib/overview';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-
-/**
- * Core takes `range` as 24h, 7d or 30d on GET /api/workflow-runs and stops there, so 90 days goes
- * as a `from` and a `to` exactly 90 days apart. Core accepts a window of up to 90 days (it refuses
- * one longer, CountWindow.Resolve) and never compares it with its own clock, so a browser clock that
- * is a little off moves the window and cannot make core refuse it.
- */
-function windowParams(range: Range): Record<string, string> {
-  if (range === 90) {
-    const to = Date.now();
-    return { from: new Date(to - 90 * DAY_MS).toISOString(), to: new Date(to).toISOString() };
-  }
-  return { range: `${range}d` };
-}
 
 const counts = z.record(z.string(), z.number());
 

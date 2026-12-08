@@ -15,6 +15,7 @@ vi.mock('next/navigation', () => ({
 
 const { api } = await import('@/lib/api');
 import { runWindowBody } from '@/test/run-window-fixture';
+import { entryWindowBody } from '@/test/entry-window-fixture';
 const { default: DashboardPage } = await import('./page');
 
 const fail = (status: number) =>
@@ -114,12 +115,12 @@ function renderOverview(answers: Answers = {}) {
             if (status === 'PartiallyFailed') return page([], 0);
             return page([], status === 'Failed' ? failed : runs);
         }
-        if (url === '/api/contents') {
-            if (status === 'Published' && answers.contents === 'fail') throw fail(500);
-            if (status === 'Published') return page([], published);
-            if (status === 'Draft') return page([], drafts);
-            return page([], published + drafts);
+        if (url === '/api/contents/counts') {
+            if (answers.contents === 'fail') throw fail(500);
+            // The read with a window: the Published and Drafts cards.
+            return { data: entryWindowBody({ current: { published, draft: drafts } }, 30, Date.now()) };
         }
+        if (url === '/api/contents') return page([], published + drafts);
         if (url.startsWith('/api/schemas')) return { data: [] };
         return page([]);
     });
@@ -139,7 +140,7 @@ beforeEach(() => {
 });
 
 describe('the Overview', () => {
-    it('draws Workflow runs and Failures from the run counts of the range, and Published and Drafts from their lists', async () => {
+    it('draws Published and Drafts from the entry counts of the range, and Workflow runs and Failures from the run counts', async () => {
         renderOverview({ published: 42, drafts: 5, runs: 318, failed: 2 });
         expect(await within(await card('Published')).findByText('42')).toBeInTheDocument();
         expect(await within(await card('Drafts')).findByText('5')).toBeInTheDocument();
@@ -173,6 +174,13 @@ describe('the Overview', () => {
         expect(await within(await card('Workflow runs')).findByText('Unknown')).toBeInTheDocument();
         expect(await within(await card('Failures')).findByText('Unknown')).toBeInTheDocument();
         expect(await within(await card('Published')).findByText('31')).toBeInTheDocument();
+    });
+
+    it('says Unknown on the two entry cards when the entry counts fail, and keeps the run cards', async () => {
+        renderOverview({ contents: 'fail', runs: 318, failed: 2 });
+        expect(await within(await card('Published')).findByText('Unknown')).toBeInTheDocument();
+        expect(await within(await card('Drafts')).findByText('Unknown')).toBeInTheDocument();
+        expect(await within(await card('Workflow runs')).findByTestId('stat-value')).toHaveTextContent('318');
     });
 
     it('draws a card an enabled module declares', async () => {

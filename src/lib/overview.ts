@@ -3,7 +3,6 @@
 export const RANGES = [7, 30, 90] as const;
 export type Range = (typeof RANGES)[number];
 
-export const SPARK_BARS = 12;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export function greeting(hour: number): string {
@@ -23,47 +22,11 @@ export function firstName(username: string | undefined): string {
   return first ? first[0].toUpperCase() + first.slice(1) : '';
 }
 
-/** Timestamps of the rows of a list. Rows with an unreadable date are dropped. */
-function times(rows: readonly { createdAt: string }[]): number[] {
-  return rows.map((r) => Date.parse(r.createdAt)).filter(Number.isFinite);
-}
-
-/**
- * Rows per slice of the last `range` days, oldest slice first.
- *
- * The rows are a bounded sample (the newest page of a list), so this says how many of those rows
- * fall in each slice, not how many exist.
- */
-export function sparkBars(
-  rows: readonly { createdAt: string }[],
-  range: Range,
-  now: number,
-  bars = SPARK_BARS,
-): number[] {
-  const start = now - range * DAY_MS;
-  const width = (range * DAY_MS) / bars;
-  const out = Array<number>(bars).fill(0);
-  for (const t of times(rows)) {
-    if (t < start || t > now) continue;
-    out[Math.min(bars - 1, Math.floor((t - start) / width))] += 1;
-  }
-  return out;
-}
-
+/** One page of a list with the real total of the list. */
 export interface Sample {
   rows: readonly { createdAt: string }[];
   totalItems: number;
   hasNextPage: boolean;
-}
-
-/**
- * Whether the sample reaches back two ranges, which a before-and-after comparison needs. A full
- * sample that stops short of that would count the rows it never read as zero.
- */
-export function coversTwoRanges(sample: Sample, range: Range, now: number): boolean {
-  if (!sample.hasNextPage) return true;
-  const oldest = Math.min(...times(sample.rows));
-  return Number.isFinite(oldest) && oldest <= now - 2 * range * DAY_MS;
 }
 
 export interface Change {
@@ -75,19 +38,15 @@ export interface Change {
 const SMALL_WINDOW = 10;
 
 /**
- * The last `range` days against the `range` days before them, worded as a sentence, or null when
- * the sample cannot say.
- *
- * A small earlier window is told as a count ("3 fewer"), since 1 to 3 reading as "+200%" is noise.
- * A larger one is a percentage, with what it is against ("+12% vs prior"). Nothing in the earlier
- * window gives the count that arrived.
+ * What a count route takes to name the last `range` days. Core takes `range` as 24h, 7d or 30d and
+ * stops there, so 90 days goes as a `from` and a `to` exactly 90 days apart. Core accepts a window
+ * of up to 90 days (it refuses one longer, CountWindow.Resolve) and never compares it with its own
+ * clock, so a browser clock that is a little off moves the window and cannot make core refuse it.
+ * GET /api/workflow-runs and GET /api/contents/counts read the window the same way.
  */
-export function changeOver(sample: Sample, range: Range, now: number): Change | null {
-  if (!coversTwoRanges(sample, range, now)) return null;
-  const all = times(sample.rows);
-  const current = all.filter((t) => t > now - range * DAY_MS && t <= now).length;
-  const previous = all.filter((t) => t > now - 2 * range * DAY_MS && t <= now - range * DAY_MS).length;
-  return changeBetween(current, previous);
+export function windowParams(range: Range, now = Date.now()): Record<string, string> {
+  if (range === 90) return { from: new Date(now - 90 * DAY_MS).toISOString(), to: new Date(now).toISOString() };
+  return { range: `${range}d` };
 }
 
 /**
