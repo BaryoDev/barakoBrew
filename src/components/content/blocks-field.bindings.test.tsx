@@ -352,6 +352,23 @@ describe('the palette and the tenant saved blocks', () => {
         ]);
     });
 
+    it('saves a copy of a block without the id it was given on the page', async () => {
+        renderBlocks([{ type: 'text', id: 'intro', props: { value: '{{props.heading}}' } }]);
+        fireEvent.click(await screen.findByRole('button', { name: /^Text/ }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Save as a reusable block' }));
+
+        const panel = screen.getByRole('group', { name: 'Save as a reusable block' });
+        fireEvent.change(within(panel).getByLabelText('Name'), { target: { value: 'band' } });
+        fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));
+
+        await waitFor(() => expect(api.put).toHaveBeenCalled());
+        const [, body] = vi.mocked(api.put).mock.calls[0];
+        const [preset] = (body as { data: { Presets: { blocks: object[] }[] } }).data.Presets;
+        expect(preset.blocks).toHaveLength(1);
+        expect(preset.blocks[0]).toEqual({ type: 'text', props: { value: '{{props.heading}}' } });
+        expect('id' in preset.blocks[0]).toBe(false);
+    });
+
     it('refuses a name a block that is code already has, since the site would ignore the preset', async () => {
         renderBlocks([{ type: 'text', props: { value: 'x' } }]);
         fireEvent.click(await screen.findByRole('button', { name: /^Text/ }));

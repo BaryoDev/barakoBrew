@@ -3,12 +3,13 @@
 import { useEffect, useId, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { combine } from '@atlaskit/pragmatic-drag-and-drop/combine';
 import { draggable, dropTargetForElements } from '@atlaskit/pragmatic-drag-and-drop/element/adapter';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { FieldError } from '@/components/content/field-error';
 import type { DynamicFormProps } from '@/components/content/dynamic-form';
-import { IconChevronDown, IconChevronRight, IconMore, IconPlus, IconTrash } from '@/components/icons';
+import { IconChevronDown, IconChevronRight, IconCopy, IconMore, IconPlus, IconTrash } from '@/components/icons';
 import { useBlockSchema, type BlockSchemaState } from '@/hooks/use-block-schema';
 import { useSchemas } from '@/hooks/use-schemas';
 import { usePresets } from '@/hooks/use-presets';
@@ -37,14 +38,17 @@ import {
     propsOf,
     readBlocks,
     removeAt,
+    setId,
     setProp,
     setSlotList,
     slotLists,
     validateBlock,
+    withoutId,
     type BlockField,
     type BlockSchema,
     type BlockType,
 } from '@/lib/blocks';
+import { idOf, idRefusal, idState, isBlockId, markerFor, shownId, type IdState } from '@/lib/block-id';
 import type { ContentTypeDefinition } from '@/types/schema';
 import { cn } from '@/lib/utils';
 
@@ -100,6 +104,32 @@ interface Context {
     announce: (message: string) => void;
     site: EditorSite;
 }
+
+/** What a top-level block row knows about its own id: how the site reads it, and what it would refuse to take. */
+interface BlockIdInfo {
+    state: IdState;
+    refusal: (draft: string) => string | null;
+}
+
+/** The short flag on the row for an id the site would not simply place. */
+const ID_FLAG: Partial<Record<IdState, string>> = {
+    invalid: 'Id not valid',
+    repeated: 'Id repeated',
+    unplaced: 'Id not placed',
+    varies: 'Id depends on viewer',
+};
+
+/** What the open block says about an id the site would not simply place. */
+const ID_NOTE: Partial<Record<IdState, string>> = {
+    invalid: 'The site ignores this id, so no body line can place the block.',
+    repeated: 'An earlier block has this id, so the site places that one.',
+    unplaced: 'The site cannot place this block until its problems are fixed.',
+    viewer: 'The site places this block only for a signed-in viewer.',
+    varies: 'Another block has this id. Which one the site places depends on whether the viewer is signed in.',
+};
+
+/** The states in which a body line can place the block for somebody. */
+const COPYABLE: ReadonlySet<IdState> = new Set<IdState>(['ok', 'viewer', 'varies']);
 
 type Action = 'up' | 'down' | 'toggle';
 type Move = (from: number, to: number, action: Action | 'drag') => void;
@@ -419,6 +449,15 @@ function BlockList({
                                 count={list.length}
                                 listId={listId}
                                 spot={spot}
+                                ids={
+                                    // The site names only the blocks of an entry's own list, never one inside a slot.
+                                    depth === 0
+                                        ? {
+                                              state: idState(ctx.schema, list, i),
+                                              refusal: (draft) => idRefusal(ctx.schema, list, i, draft),
+                                          }
+                                        : undefined
+                                }
                                 open={open.has(key)}
                                 onToggle={() => toggle(key)}
                                 onChange={(next) => onChange(list.map((it, j) => (j === i ? next : it)))}
@@ -496,6 +535,7 @@ function BlockRow({
     count,
     listId,
     spot,
+    ids,
     open,
     onToggle,
     onChange,
@@ -509,6 +549,8 @@ function BlockRow({
     count: number;
     listId: string;
     spot: Spot;
+    /** What the row says about the block's id. Absent below the top level, where the site reads none. */
+    ids?: BlockIdInfo;
     open: boolean;
     onToggle: () => void;
     onChange: (item: unknown) => void;
@@ -519,6 +561,7 @@ function BlockRow({
     const name = nameOf(ctx.schema, item, index);
     const errors = type ? validateBlock(ctx.schema, type, item) : {};
     const problems = Object.keys(errors).length;
+    const rawId = ids ? idOf(item) : undefined;
 
     const scopes = scopesAt(ctx, spot);
     // A block that loads or repeats gives what is inside it an `item`, and carries down the one it
@@ -614,6 +657,37 @@ function BlockRow({
                         {type ? blockSummary(type, item) : (blockTypeOf(item) ?? 'not a block')}
                     </span>
                 </button>
+                {rawId !== undefined && (
+                    <>
+                        <span
+                            data-block-id-chip
+                            className={cn(
+                                'max-w-40 shrink-0 truncate font-mono text-xs',
+                                ids?.state === 'ok' || ids?.state === 'viewer' || ids?.state === 'ignored'
+                                    ? 'text-muted-foreground'
+                                    : 'text-warning',
+                            )}
+                        >
+                            <span className="sr-only">Id: </span>
+                            <span data-block-id>{shownId(rawId)}</span>
+                        </span>
+                        {ids && ID_FLAG[ids.state] && (
+                            <span className="text-warning shrink-0 text-xs">{ID_FLAG[ids.state]}</span>
+                        )}
+                        {type && ids && COPYABLE.has(ids.state) && isBlockId(rawId) && (
+                            <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label={`Copy the body marker for ${rawId} on ${name}`}
+                                title="Copy marker"
+                                onClick={() => copyMarker(rawId)}
+                            >
+                                <IconCopy className="size-4" />
+                            </Button>
+                        )}
+                    </>
+                )}
                 {problems > 0 && (
                     <span className="text-destructive shrink-0 text-xs">
                         {problems === 1 ? '1 problem' : `${problems} problems`}
@@ -672,6 +746,7 @@ function BlockRow({
                             errors={errors}
                             onChange={onChange}
                         />
+                        {ids && <BlockId ctx={ctx} name={name} item={item} info={ids} onChange={onChange} />}
                         <SavePreset ctx={ctx} type={type} item={item} />
                     </>
                 ) : (
@@ -679,6 +754,150 @@ function BlockRow({
                 )}
             </div>
         </li>
+    );
+}
+
+async function copyMarker(id: string) {
+    const line = markerFor(id);
+    try {
+        await navigator.clipboard.writeText(line);
+        toast.success(`Copied ${line}`);
+    } catch {
+        toast.error(`Could not copy. The line is ${line}`);
+    }
+}
+
+/**
+ * Sets, changes or clears the id a post body places the block by.
+ *
+ * Nothing is written while typing: the id is committed with Set, and only when it passes, so what
+ * is stored never lags a half-typed or refused one. Clearing removes the key.
+ */
+function BlockId({
+    ctx,
+    name,
+    item,
+    info,
+    onChange,
+}: {
+    ctx: Context;
+    name: string;
+    item: unknown;
+    info: BlockIdInfo;
+    onChange: (item: unknown) => void;
+}) {
+    const ids = useId();
+    const toggleRef = useRef<HTMLButtonElement>(null);
+    const boxRef = useRef<HTMLInputElement>(null);
+    const [open, setOpen] = useState(false);
+    const [draft, setDraft] = useState('');
+    const raw = idOf(item);
+    const has = raw !== undefined;
+    const refusal = draft === '' ? null : info.refusal(draft);
+
+    useEffect(() => {
+        if (open) boxRef.current?.focus();
+    }, [open]);
+
+    const begin = () => {
+        setDraft(typeof raw === 'string' ? raw : '');
+        setOpen(true);
+    };
+    const close = () => {
+        setOpen(false);
+        toggleRef.current?.focus();
+    };
+    const commit = () => {
+        if (draft === '' || refusal) return;
+        if (draft !== raw) {
+            onChange(setId(item, draft));
+            ctx.announce(`Id set on ${name}`);
+        }
+        close();
+    };
+    const clear = () => {
+        onChange(setId(item, undefined));
+        ctx.announce(`Id cleared on ${name}`);
+        setOpen(false);
+        toggleRef.current?.focus();
+    };
+
+    return (
+        <div className="space-y-2 border-t pt-3">
+            <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-medium">Id</span>
+                {has && <code className="font-mono text-xs break-all">{shownId(raw)}</code>}
+                <Button
+                    ref={toggleRef}
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    aria-expanded={open}
+                    aria-label={`${has ? 'Change id of' : 'Set an id for'} ${name}`}
+                    onClick={() => (open ? close() : begin())}
+                >
+                    {has ? 'Change id' : 'Set an id'}
+                </Button>
+                {has && (
+                    <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        aria-label={`Clear id of ${name}`}
+                        onClick={clear}
+                    >
+                        Clear id
+                    </Button>
+                )}
+            </div>
+            {ID_NOTE[info.state] && (
+                <p className={cn('text-xs', info.state === 'viewer' ? 'text-muted-foreground' : 'text-warning')}>
+                    {ID_NOTE[info.state]}
+                </p>
+            )}
+            {!has && !open && (
+                <p className="text-muted-foreground text-xs">
+                    With an id, a post body can place this block on a line of its own: {'{{block:id}}'}.
+                </p>
+            )}
+            {open && (
+                <div data-block-id-editor role="group" aria-label={`Id of ${name}`} className="space-y-1">
+                    <Label htmlFor={`${ids}-id`}>Id</Label>
+                    <div className="flex items-center gap-2">
+                        <Input
+                            ref={boxRef}
+                            id={`${ids}-id`}
+                            value={draft}
+                            autoComplete="off"
+                            spellCheck={false}
+                            aria-invalid={refusal !== null}
+                            aria-describedby={refusal ? `${ids}-refusal` : undefined}
+                            onChange={(e) => setDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    commit();
+                                } else if (e.key === 'Escape') {
+                                    e.preventDefault();
+                                    close();
+                                }
+                            }}
+                        />
+                        <Button type="button" size="sm" disabled={draft === '' || refusal !== null} onClick={commit}>
+                            Set id
+                        </Button>
+                        <Button type="button" variant="ghost" size="sm" onClick={close}>
+                            Cancel
+                        </Button>
+                    </div>
+                    {refusal && (
+                        <p id={`${ids}-refusal`} role="alert" className="text-destructive text-xs">
+                            {refusal}
+                        </p>
+                    )}
+                </div>
+            )}
+        </div>
     );
 }
 
@@ -882,7 +1101,7 @@ function SavePreset({ ctx, type, item }: { ctx: Context; type: BlockType; item: 
         setSaving(true);
         setFailed('');
         try {
-            await save(presetFrom(name, label.trim() || name, [item]));
+            await save(presetFrom(name, label.trim() || name, [withoutId(item)]));
             setSaved(`Saved as ${label.trim() || name}.`);
             setOpen(false);
             setName('');

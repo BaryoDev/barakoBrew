@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { FieldDefinition, StateTransition } from '@/types/schema';
@@ -130,5 +130,70 @@ describe('a transition', () => {
         fireEvent.click(screen.getAllByRole('button', { name: 'Reject' }).at(-1)!);
 
         expect(await screen.findByRole('alert')).toHaveTextContent("'Reject' cannot be taken from 'Approved'.");
+    });
+});
+
+describe('a transition that asks for blocks', () => {
+    const BLOCKS_FIELDS: FieldDefinition[] = [{ name: 'Blocks', displayName: 'Blocks', type: 'json', isRequired: false }];
+    const REWORK: StateTransition[] = [{ name: 'Rework', from: 'Submitted', to: 'Draft', optionalFields: ['Blocks'] }];
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        vi.stubEnv('NEXT_PUBLIC_PRESS_URL', 'https://site.example/');
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async () => ({
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    version: 1,
+                    blocks: [
+                        {
+                            type: 'richText',
+                            label: 'Rich text',
+                            perViewer: false,
+                            fields: [{ name: 'markdown', kind: 'markdown', label: 'Text' }],
+                        },
+                    ],
+                }),
+            })),
+        );
+    });
+
+    afterEach(() => {
+        vi.unstubAllEnvs();
+        vi.unstubAllGlobals();
+    });
+
+    async function openIdBox() {
+        const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+        render(
+            <QueryClientProvider client={client}>
+                <TransitionActions entryId={ID} contentType="expense" transitions={REWORK} fields={BLOCKS_FIELDS} />
+            </QueryClientProvider>,
+        );
+        fireEvent.click(screen.getByRole('button', { name: 'Rework' }));
+        await screen.findByRole('dialog');
+        fireEvent.click(await screen.findByRole('button', { name: 'Add a block' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Rich text' }));
+        fireEvent.click(await screen.findByRole('button', { name: /^Set an id for/ }));
+        return screen.getByRole('group', { name: /^Id of/ });
+    }
+
+    it('keeps the dialog open when Escape is pressed in the id box, and closes only the box', async () => {
+        const group = await openIdBox();
+        const box = within(group).getByLabelText('Id');
+        fireEvent.change(box, { target: { value: 'intro' } });
+        fireEvent.keyDown(box, { key: 'Escape' });
+
+        expect(screen.getByRole('dialog')).toBeInTheDocument();
+        expect(screen.queryByRole('group', { name: /^Id of/ })).toBeNull();
+    });
+
+    it('still closes on Escape anywhere else in the dialog', async () => {
+        await openIdBox();
+        fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     });
 });
