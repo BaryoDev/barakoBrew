@@ -25,12 +25,12 @@ const pageSchema = paginatedSchema(rowSchema);
 
 const STALE_MS = 60 * 1000;
 
-function useSample(key: string, url: string, params: Record<string, string | number>, pageSize = SAMPLE_SIZE) {
+function useSample(key: string, url: string, params: Record<string, string | number>) {
   const tenant = useCurrentTenant();
   return useQuery({
     queryKey: ['overview', key, tenant],
     queryFn: async (): Promise<Sample> => {
-      const response = await api.get<unknown>(url, { params: { page: 1, pageSize, ...params } });
+      const response = await api.get<unknown>(url, { params: { page: 1, pageSize: SAMPLE_SIZE, ...params } });
       const page = parseResponse(pageSchema, response.data, `GET ${url}`);
       return { rows: page.items, totalItems: page.totalItems, hasNextPage: page.hasNextPage };
     },
@@ -47,12 +47,4 @@ export function useEntrySample(status: 'Published' | 'Draft') {
 /** Workflow runs, newest first, optionally only one status. */
 export function useRunSample(status?: 'Failed' | 'PartiallyFailed') {
   return useSample(`runs-${status ?? 'all'}`, '/api/workflow-runs', status ? { status } : {});
-}
-
-/**
- * How many runs have one status, from the total of a page of one row. For a link that has to pick
- * the status with more runs, which needs no rows.
- */
-export function useRunTotal(status: 'Failed' | 'PartiallyFailed') {
-  return useSample(`runs-total-${status}`, '/api/workflow-runs', { status }, 1);
 }

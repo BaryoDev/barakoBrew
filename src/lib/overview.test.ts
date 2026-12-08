@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { binBuckets, changeBetween, changeOver, durationMs, keptSince, firstName, greeting, runnerState, sparkBars, systemVerdict, todayLabel } from './overview';
+import { BAR_DAYS, binBuckets, changeBetween, changeOver, durationMs, keptSince, firstName, greeting, runnerState, sparkBars, systemVerdict, todayLabel } from './overview';
 
 const NOW = Date.parse('2026-10-21T12:00:00Z');
 const daysAgo = (d: number) => ({ createdAt: new Date(NOW - d * 86_400_000).toISOString() });
@@ -140,23 +140,40 @@ describe('keptSince', () => {
 });
 
 describe('binBuckets', () => {
-    it('draws one bar for each bucket up to twelve', () => {
+    it('draws one bar for each bucket when a bar holds one', () => {
         expect(binBuckets([1, 2, 3])).toEqual([1, 2, 3]);
-        expect(binBuckets(Array.from({ length: 12 }, (_, i) => i))).toHaveLength(12);
+        expect(binBuckets([4, 5])).toEqual([4, 5]);
     });
 
-    it('sums neighbours into twelve and keeps every run', () => {
+    it('sums whole, equal bins and keeps every run', () => {
         const buckets = Array.from({ length: 30 }, (_, i) => i + 1);
-        const bars = binBuckets(buckets);
-        expect(bars).toHaveLength(12);
+        const bars = binBuckets(buckets, 3);
+        expect(bars).toHaveLength(10);
+        expect(bars.slice(0, 2)).toEqual([6, 15]);
         expect(bars.reduce((a, b) => a + b, 0)).toBe(465);
-        expect(bars.slice(0, 2)).toEqual([3, 12]);
-        expect(binBuckets(Array.from({ length: 90 }, () => 1))).toHaveLength(12);
+    });
+
+    it('draws a flat series flat at every range', () => {
+        for (const [range, perBar] of Object.entries(BAR_DAYS)) {
+            const bars = binBuckets(Array.from({ length: Number(range) }, () => 1), perBar);
+            expect(bars).toHaveLength(Number(range) / perBar);
+            expect(new Set(bars)).toEqual(new Set([perBar]));
+        }
+        expect(Object.entries(BAR_DAYS).map(([range, perBar]) => Number(range) / perBar)).toEqual([7, 10, 15]);
+    });
+
+    it('drops the oldest buckets that do not fill a bar', () => {
+        // 31 days in bars of 3: the oldest day goes, so no bar is short.
+        expect(binBuckets([100, ...Array.from({ length: 30 }, () => 1)], 3)).toEqual(Array.from({ length: 10 }, () => 3));
     });
 
     it('keeps the order, oldest first', () => {
-        const bars = binBuckets([...Array.from({ length: 29 }, () => 0), 6]);
+        const bars = binBuckets([...Array.from({ length: 29 }, () => 0), 6], 3);
         expect(bars.slice(0, -1).every((n) => n === 0)).toBe(true);
         expect(bars.at(-1)).toBe(6);
+    });
+
+    it('draws nothing for no buckets', () => {
+        expect(binBuckets([], 3)).toEqual([]);
     });
 });

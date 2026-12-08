@@ -22,14 +22,15 @@ export interface RunsAnswer {
   /** `null` is a sweep that keeps the kind of run forever. */
   succeededRetainedFrom?: string | null;
   failedRetainedFrom?: string | null;
-  /** The statuses core says were counted only up to its cap. */
-  capped?: string[];
   /** A core before 5.6.0: it ignores the window and counts every run there is. */
   older?: boolean;
 }
 
-/** The body for a read asking for `days` days ending at `now`. */
-export function runWindowBody(answer: RunsAnswer, days: number, now: number) {
+/**
+ * The body for a read asking for `days` days ending at `now`. A read that named its own `from` and
+ * `to` gets that window back, as core echoes it.
+ */
+export function runWindowBody(answer: RunsAnswer, days: number, now: number, asked?: { from?: string; to?: string }) {
   const base = {
     items: [],
     page: 1,
@@ -46,7 +47,10 @@ export function runWindowBody(answer: RunsAnswer, days: number, now: number) {
     ...base,
     statusCounts: allStatuses(answer.current),
     previousStatusCounts: allStatuses(answer.previous),
-    window: { from: new Date(now - days * DAY).toISOString(), to: new Date(now).toISOString() },
+    window: {
+      from: asked?.from ?? new Date(now - days * DAY).toISOString(),
+      to: asked?.to ?? new Date(now).toISOString(),
+    },
     ...(answer.series && {
       series: answer.series.map((counts, i) => ({
         start: new Date(now - (answer.series!.length - i) * DAY).toISOString(),
@@ -54,7 +58,6 @@ export function runWindowBody(answer: RunsAnswer, days: number, now: number) {
         counts: allStatuses(counts),
       })),
     }),
-    ...(answer.capped && { statusCountCap: 1000, statusCountsCapped: answer.capped }),
   };
 }
 

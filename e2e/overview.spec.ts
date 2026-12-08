@@ -70,9 +70,6 @@ interface Totals {
 
 const SAMPLE_SIZE = '100';
 
-/** The run totals the Failures link is picked from are a page of one row. */
-const TOTAL_SIZE = '1';
-
 /** The days a read with a window asks for: its `range`, or 90 for a `from`. */
 const daysOf = (params: URLSearchParams) => (params.has('range') ? Number.parseInt(params.get('range') as string, 10) : 90);
 
@@ -115,8 +112,8 @@ async function serve(page: Page, totals: Totals) {
         const status = params.get('status');
         const items = status ? RUNS.filter((r) => r.status === status) : RUNS;
         const size = params.get('pageSize');
-        // The needs-you and system strip samples read 100 rows, the Failures link reads totals only.
-        if (size !== SAMPLE_SIZE && size !== TOTAL_SIZE) return route.fulfill({ json: pageOf(items) });
+        // The needs-you and system strip samples read 100 rows, and the Failures link reads their totals.
+        if (size !== SAMPLE_SIZE) return route.fulfill({ json: pageOf(items) });
         const totalItems = status === 'Failed' ? totals.failed : status === 'PartiallyFailed' ? totals.partly : totals.runs;
         return route.fulfill({ json: { ...pageOf(items), totalItems } });
     });

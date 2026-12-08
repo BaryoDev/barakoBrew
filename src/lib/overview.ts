@@ -121,17 +121,20 @@ export function keptSince(retainedFrom: string | null | undefined, since: number
   return Number.isFinite(at) && at <= since;
 }
 
+/** Days a bar of the sparkline covers for each range: 7 bars of one day, 10 of three, 15 of six. */
+export const BAR_DAYS: Record<Range, number> = { 7: 1, 30: 3, 90: 6 };
+
 /**
- * Core's buckets as at most `bars` sparkline bars, oldest first. Fewer buckets than bars draw one
- * bar each. More are summed in runs of neighbours, so a 30 or 90 day series fits the card.
+ * Core's buckets as bars that each hold the same number of them, oldest first, so a flat series
+ * draws flat bars. If the buckets do not divide evenly, the oldest few that do not fill a bar are
+ * dropped: they are the edge of the range, and a short bar there would read as a drop.
  */
-export function binBuckets(buckets: readonly number[], bars = SPARK_BARS): number[] {
-  if (buckets.length <= bars) return [...buckets];
-  return Array.from({ length: bars }, (_, i) => {
-    const from = Math.floor((i * buckets.length) / bars);
-    const to = Math.floor(((i + 1) * buckets.length) / bars);
-    return buckets.slice(from, to).reduce((sum, n) => sum + n, 0);
-  });
+export function binBuckets(buckets: readonly number[], perBar = 1): number[] {
+  const whole = Math.floor(buckets.length / perBar) * perBar;
+  const used = buckets.slice(buckets.length - whole);
+  return Array.from({ length: whole / perBar }, (_, i) =>
+    used.slice(i * perBar, (i + 1) * perBar).reduce((sum, n) => sum + n, 0),
+  );
 }
 
 export type Tone = 'ok' | 'warn' | 'bad';

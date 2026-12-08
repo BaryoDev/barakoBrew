@@ -103,17 +103,18 @@ describe('the stat cards', () => {
         expect(screen.queryByText('999')).not.toBeInTheDocument();
     });
 
-    it('ask for one row of each run list, and the run counts once for the range', async () => {
+    it('read the run lists Needs you reads, and the run counts once for the range', async () => {
         answer(base);
         renderCards(30);
         await value(await card('Workflow runs'));
         const calls = vi.mocked(api.get).mock.calls;
-        // Entries Published and Draft, runs Failed and Partly failed (to pick the Failures target), the window.
+        // Entries Published and Draft, runs Failed and Partly failed (the lists Needs you reads, which pick
+        // the Failures target), and the window, which is a page of one row.
         expect(calls).toHaveLength(5);
         expect(windowCalls()).toHaveLength(1);
-        for (const [url, config] of calls) {
-            const { pageSize } = (config as { params: { pageSize: number } }).params;
-            expect(pageSize).toBe(url === '/api/workflow-runs' ? 1 : 100);
+        for (const [, config] of calls) {
+            const { pageSize, series } = (config as { params: { pageSize: number; series?: string } }).params;
+            expect(pageSize).toBe(series ? 1 : 100);
         }
     });
 
@@ -261,7 +262,7 @@ describe('the Workflow runs and Failures cards from the run counts', () => {
         await value(await card('Failures'));
         const [params] = windowCalls().map(([, c]) => (c as { params: Record<string, unknown> }).params);
         expect(params.range).toBeUndefined();
-        expect(typeof params.from).toBe('string');
+        expect(Date.parse(params.to as string) - Date.parse(params.from as string)).toBe(90 * 86_400_000);
     });
 
     it('show the numbers of the range, read again with the new range, and no old number while it loads', async () => {
@@ -329,13 +330,6 @@ describe('the Workflow runs and Failures cards from the run counts', () => {
         expect(await value(await card('Failures'))).toHaveTextContent('120');
     });
 
-    it('show Unknown, not a number that may be short, on the cards core capped', async () => {
-        answer({ ...base, runs: { current: { Succeeded: 1000, Failed: 3 }, capped: ['Succeeded'] } });
-        renderCards(30);
-        expect(await within(await card('Workflow runs')).findByText('Unknown')).toBeInTheDocument();
-        expect(await value(await card('Failures'))).toHaveTextContent('3');
-    });
-
     it('draw bars from the series, and the failures from the failed days alone', async () => {
         const day = { Succeeded: 2 };
         answer({
@@ -347,8 +341,9 @@ describe('the Workflow runs and Failures cards from the run counts', () => {
             Array.from((await within(await card(label)).findByTestId('spark')).children).map((c) => Number.parseFloat((c as HTMLElement).style.height));
         const runs = await heights('Workflow runs');
         const failures = await heights('Failures');
-        expect(runs).toHaveLength(12);
-        expect(failures).toHaveLength(12);
+        // Ten bars of three days each for 30 days.
+        expect(runs).toHaveLength(10);
+        expect(failures).toHaveLength(10);
         // Failures were all on the last day: only the last bar rises. Runs came every day: the last bar is the tallest.
         expect(new Set(failures.slice(0, -1)).size).toBe(1);
         expect(failures.at(-1)).toBeGreaterThan(failures[0]);
@@ -400,20 +395,6 @@ describe('what each card says of its window', () => {
         expect(none).toHaveClass('text-muted-foreground');
         expect(none).not.toHaveClass('text-destructive');
     });
-
-    it('says the runs are the ones kept when retention took part of the window', async () => {
-        // The default keeps succeeded runs 7 days: a 30 day total is of what is left.
-        answer({ ...base, runs: { current: { Succeeded: 3, Failed: 1 }, succeededRetainedFrom: daysBefore(NOW, 7) } });
-        renderCards(30);
-        expect(await within(await card('Workflow runs')).findByText('Kept runs, last 30 days')).toBeInTheDocument();
-        expect(await within(await card('Failures')).findByText('1 in 30 days, 1 new')).toBeInTheDocument();
-    });
-
-    it('says the failures are the ones kept when failed runs are kept fewer days than the window', async () => {
-        answer({ ...base, runs: { current: { Failed: 2 }, failedRetainedFrom: daysBefore(NOW, 14) } });
-        renderCards(30);
-        expect(await within(await card('Failures')).findByText('2 kept in 30 days')).toBeInTheDocument();
-    });
 });
 
 describe('the change on Failures and Workflow runs', () => {
@@ -443,10 +424,10 @@ describe('the change on Failures and Workflow runs', () => {
         expect(await (await failures()).findByText('9 in 90 days, 5 more')).toBeInTheDocument();
     });
 
-    it('is left out for 30 days when failed runs are kept 14 days', async () => {
-        answer({ ...base, runs: { current: { Failed: 5 }, previous: { Failed: 3 }, failedRetainedFrom: daysBefore(NOW, 14) } });
+    it('is left out for 30 days when failed runs are kept 40 days: the window is whole and the one before is not', async () => {
+        answer({ ...base, runs: { current: { Failed: 5 }, previous: { Failed: 3 }, failedRetainedFrom: daysBefore(NOW, 40) } });
         renderCards(30);
-        expect(await (await failures()).findByText('5 kept in 30 days')).toBeInTheDocument();
+        expect(await (await failures()).findByText('5 in 30 days')).toBeInTheDocument();
     });
 
     it('is drawn on Workflow runs only where both sweeps keep the earlier window', async () => {
@@ -455,9 +436,73 @@ describe('the change on Failures and Workflow runs', () => {
         expect(await within(await card('Workflow runs')).findByText('Last 30 days, 10 more')).toBeInTheDocument();
         unmount();
 
-        answer({ ...base, runs: { current: { Succeeded: 20 }, previous: { Succeeded: 10 }, succeededRetainedFrom: null, failedRetainedFrom: daysBefore(NOW, 14) } });
+        answer({ ...base, runs: { current: { Succeeded: 20 }, previous: { Succeeded: 10 }, succeededRetainedFrom: null, failedRetainedFrom: daysBefore(NOW, 40) } });
         renderCards(30);
-        expect(await within(await card('Workflow runs')).findByText('Kept runs, last 30 days')).toBeInTheDocument();
+        expect(await within(await card('Workflow runs')).findByText('Last 30 days')).toBeInTheDocument();
+    });
+});
+
+describe('when retention has removed part of the window', () => {
+    // What core keeps by default: succeeded runs 7 days, failed runs 90.
+    const keeping = (succeeded: number | null, failed: number | null) => ({
+        succeededRetainedFrom: succeeded == null ? null : daysBefore(NOW, succeeded),
+        failedRetainedFrom: failed == null ? null : daysBefore(NOW, failed),
+    });
+    const unknownCard = async (label: string, reason: string | null) => {
+        const c = within(await card(label));
+        expect(await c.findByText('Unknown')).toBeInTheDocument();
+        if (reason) expect(c.getByText(reason)).toBeInTheDocument();
+        expect(c.queryByTestId('stat-value')).not.toBeInTheDocument();
+        expect(c.queryByTestId('spark')).not.toBeInTheDocument();
+        expect(c.queryByText(/Last \d+ days|in \d+ days|None/)).not.toBeInTheDocument();
+    };
+    const series = (n: number) => Array.from({ length: n }, () => ({ Succeeded: 1 }));
+
+    it('shows both numbers at 7 days under the default', async () => {
+        answer({ ...base, runs: { current: { Succeeded: 5, Failed: 2 }, series: series(7), ...keeping(7, 90) } });
+        renderCards(7);
+        expect(await value(await card('Workflow runs'))).toHaveTextContent('7');
+        expect(await value(await card('Failures'))).toHaveTextContent('2');
+        expect(within(await card('Workflow runs')).getByTestId('spark')).toBeInTheDocument();
+    });
+
+    it('shows Workflow runs as Unknown with the reason at 30 days under the default, and Failures with its number', async () => {
+        answer({ ...base, runs: { current: { Succeeded: 5, Failed: 2 }, series: series(30), ...keeping(7, 90) } });
+        renderCards(30);
+        await unknownCard('Workflow runs', 'Succeeded runs are kept 7 days');
+        expect(await value(await card('Failures'))).toHaveTextContent('2');
+        expect(within(await card('Failures')).getByTestId('spark')).toBeInTheDocument();
+        expect(screen.getAllByText('Unknown')).toHaveLength(1);
+    });
+
+    it('shows Workflow runs as Unknown at 90 days under the default, and Failures with its number and no change', async () => {
+        answer({ ...base, runs: { current: { Succeeded: 5, Failed: 9 }, previous: { Failed: 4 }, ...keeping(7, 90) } });
+        renderCards(90);
+        await unknownCard('Workflow runs', 'Succeeded runs are kept 7 days');
+        expect(await within(await card('Failures')).findByText('9 in 90 days')).toBeInTheDocument();
+    });
+
+    it('shows Failures as Unknown with its reason when failed runs are kept 14 days at 30 days', async () => {
+        answer({ ...base, runs: { current: { Failed: 5 }, ...keeping(null, 14) } });
+        renderCards(30);
+        await unknownCard('Failures', 'Failed runs are kept 14 days');
+        // The total covers failed runs too, so it is as short as Failures is.
+        await unknownCard('Workflow runs', 'Failed runs are kept 14 days');
+    });
+
+    it('says in the name of the card why it is unknown', async () => {
+        answer({ ...base, runs: { current: {}, ...keeping(7, 90) } });
+        renderCards(30);
+        await within(await card('Workflow runs')).findByText('Unknown');
+        expect(await card('Workflow runs')).toHaveAccessibleName('Workflow runs. unknown. Succeeded runs are kept 7 days. Run counts');
+    });
+
+    it('gives no reason line, only Unknown, when the API gave none', async () => {
+        answer({ ...base, runs: 404 });
+        renderCards(30);
+        const c = within(await card('Workflow runs'));
+        expect(await c.findByText('Unknown')).toBeInTheDocument();
+        expect(c.queryByText(/kept/)).not.toBeInTheDocument();
     });
 });
 

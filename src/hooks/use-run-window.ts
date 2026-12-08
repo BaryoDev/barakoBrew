@@ -5,20 +5,21 @@ import { z } from 'zod';
 import { api, isForbidden, isNotFound, paginatedSchema, parseResponse } from '@/lib/api';
 import { canonicalCounts } from '@/hooks/use-workflow-runs';
 import { useCurrentTenant } from '@/hooks/use-tenants';
-import { binBuckets, keptSince, type Range } from '@/lib/overview';
+import { BAR_DAYS, binBuckets, keptSince, type Range } from '@/lib/overview';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
- * Core takes `range` as 24h, 7d or 30d on GET /api/workflow-runs and a `from` for anything up to 90
- * days, so the 90 day range goes as a `from`. Core refuses a window longer than 90 days, and reads
- * its own clock a moment after this one, so `from` is a few minutes inside the 90 days: a browser
- * clock that runs behind core's by less than that is still taken.
+ * Core takes `range` as 24h, 7d or 30d on GET /api/workflow-runs and stops there, so 90 days goes
+ * as a `from` and a `to` exactly 90 days apart. Core accepts a window of up to 90 days (it refuses
+ * one longer, CountWindow.Resolve) and never compares it with its own clock, so a browser clock that
+ * is a little off moves the window and cannot make core refuse it.
  */
-const FROM_MARGIN_MS = 10 * 60 * 1000;
-
 function windowParams(range: Range): Record<string, string> {
-  if (range === 90) return { from: new Date(Date.now() - 90 * DAY_MS + FROM_MARGIN_MS).toISOString() };
+  if (range === 90) {
+    const to = Date.now();
+    return { from: new Date(to - 90 * DAY_MS).toISOString(), to: new Date(to).toISOString() };
+  }
   return { range: `${range}d` };
 }
 
@@ -27,36 +28,40 @@ const counts = z.record(z.string(), z.number());
 /**
  * What a read with a window adds to the list page (barakoCMS 5.6.0 on). `window` and
  * `previousStatusCounts` are only on an answer that counted a window, so they are what tells it
- * from a core that ignored the parameters and counted every run there is.
+ * from a core that ignored the parameters and counted every run there is. A windowed read is never
+ * capped (core counts it with no limit), so there is no cap to read.
  */
 const runWindowSchema = paginatedSchema(z.looseObject({})).extend({
   statusCounts: counts.nullish(),
   previousStatusCounts: counts.nullish(),
   window: z.looseObject({ from: z.string(), to: z.string() }).nullish(),
   series: z.array(z.looseObject({ start: z.string(), total: z.number(), counts })).nullish(),
-  // Only an unwindowed read is capped. Read anyway, so a capped number is never shown as exact.
-  statusCountsCapped: z.array(z.string()).nullish(),
   succeededRetainedFrom: z.string().nullish(),
   failedRetainedFrom: z.string().nullish(),
 });
 
-/** One number for the window, with the one before it when that is fully kept, and bars when core sent a series. */
-export interface RunMetric {
-  current: number;
-  /** Null when the earlier window is not fully kept, so a change against it would read short. */
-  previous: number | null;
-  /** True when part of the window itself is gone, so the count is of the runs kept. */
-  partial: boolean;
-  bars: number[] | undefined;
-}
+/**
+ * One number for a window that core still holds whole, with the one before it when that is whole
+ * too, and bars when core sent a series. A window part of which retention has removed is not a
+ * number: it is unknown, with the reason.
+ */
+export type RunCount =
+  | {
+      known: true;
+      current: number;
+      /** Null when the earlier window is not whole, so a change against it would read short. */
+      previous: number | null;
+      bars: number[] | undefined;
+    }
+  | { known: false; reason: string };
 
 export type RunWindow =
   | {
       available: true;
-      /** Every run created in the window: the sum of `statusCounts`. Null when a status was capped. */
-      runs: RunMetric | null;
-      /** Failed and Partly failed runs created in the window. Null when one of them was capped. */
-      failed: RunMetric | null;
+      /** Every run created in the window: the sum of `statusCounts`. */
+      runs: RunCount;
+      /** Failed and Partly failed runs created in the window. */
+      failed: RunCount;
     }
   | { available: false };
 
@@ -64,6 +69,17 @@ const FAILED = ['Failed', 'PartiallyFailed'];
 
 function sum(of: Record<string, number>, only?: readonly string[]) {
   return Object.entries(of).reduce((total, [status, n]) => (!only || only.includes(status) ? total + n : total), 0);
+}
+
+/**
+ * Why a window is not whole: the kind of run core keeps for a shorter time than the window, and how
+ * many days that is as of the window's end, rounded down. Words that do not name days when the
+ * time cannot be read.
+ */
+function keptWords(kind: string, retainedFrom: string | null | undefined, end: number): string {
+  const days = Math.floor((end - Date.parse(retainedFrom ?? '')) / DAY_MS);
+  if (!Number.isFinite(days) || days < 0) return 'Older runs are not kept';
+  return `${kind} runs are kept ${days} ${days === 1 ? 'day' : 'days'}`;
 }
 
 /**
@@ -93,28 +109,33 @@ export function useRunWindow(range: Range) {
 
       const current = canonicalCounts(body.statusCounts);
       const previous = canonicalCounts(body.previousStatusCounts);
-      const capped = (body.statusCountsCapped ?? []).map((s) => s.toLowerCase());
-      const isCapped = (only?: readonly string[]) =>
-        capped.some((s) => !only || only.some((o) => o.toLowerCase() === s));
 
       // The earlier window is the one of the same length that ends where this one starts.
       const start = Date.parse(body.window.from);
-      const earlier = start - (Date.parse(body.window.to) - start);
+      const end = Date.parse(body.window.to);
+      const earlier = start - (end - start);
       const buckets = body.series?.map((b) => ({ total: b.total, counts: canonicalCounts(b.counts) }));
 
-      const metric = (only: readonly string[] | undefined, kept: (string | null | undefined)[]): RunMetric | null => {
-        if (isCapped(only)) return null;
+      /** `kept` is each sweep that removes a kind of run the count includes, with the name of the kind. */
+      const count = (only: readonly string[] | undefined, kept: [string, string | null | undefined][]): RunCount => {
+        const lost = kept.find(([, at]) => !keptSince(at, start));
+        if (lost) return { known: false, reason: keptWords(lost[0], lost[1], end) };
         return {
+          known: true,
           current: sum(current, only),
-          previous: kept.every((at) => keptSince(at, earlier)) ? sum(previous, only) : null,
-          partial: !kept.every((at) => keptSince(at, start)),
-          bars: buckets && binBuckets(buckets.map((b) => (only ? sum(b.counts, only) : b.total))),
+          previous: kept.every(([, at]) => keptSince(at, earlier)) ? sum(previous, only) : null,
+          // Core sends one bucket for each day. A bucket more than the range has is the oldest, partly
+          // outside it, and goes.
+          bars: buckets && binBuckets(buckets.slice(-range).map((b) => (only ? sum(b.counts, only) : b.total)), BAR_DAYS[range]),
         };
       };
       return {
         available: true,
-        runs: metric(undefined, [body.succeededRetainedFrom, body.failedRetainedFrom]),
-        failed: metric(FAILED, [body.failedRetainedFrom]),
+        runs: count(undefined, [
+          ['Succeeded', body.succeededRetainedFrom],
+          ['Failed', body.failedRetainedFrom],
+        ]),
+        failed: count(FAILED, [['Failed', body.failedRetainedFrom]]),
       };
     },
     retry: false,

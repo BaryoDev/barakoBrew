@@ -13,6 +13,7 @@ vi.mock('@/hooks/use-tenants', () => ({ useCurrentTenant: () => tenant }));
 
 const { api } = await import('@/lib/api');
 const { useRunWindow } = await import('./use-run-window');
+import type { RunCount } from './use-run-window';
 
 const NOW = Date.parse('2026-10-21T12:00:00Z');
 const fail = (status: number) =>
@@ -24,8 +25,12 @@ function Wrapper({ children }: { children: ReactNode }) {
   return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
 }
 
+/** Answers a read the way core does: the window it asked for, echoed back. */
 function serve(answer: RunsAnswer, days = 30) {
-  vi.mocked(api.get).mockResolvedValue({ data: runWindowBody(answer, days, NOW) });
+  vi.mocked(api.get).mockImplementation(async (_url: string, config?: { params?: unknown }) => {
+    const { from, to } = (config?.params ?? {}) as { from?: string; to?: string };
+    return { data: runWindowBody(answer, days, NOW, { from, to }) };
+  });
 }
 
 async function read(range: 7 | 30 | 90 = 30) {
@@ -38,6 +43,12 @@ const counted = (r: Awaited<ReturnType<typeof read>>) => {
   const data = r.current.data;
   if (!data?.available) throw new Error('not available');
   return data;
+};
+
+/** A count that is known, or the test fails. */
+const known = (c: RunCount) => {
+  if (!c.known) throw new Error(`unknown: ${c.reason}`);
+  return c;
 };
 
 beforeEach(() => {
@@ -58,17 +69,16 @@ describe('useRunWindow', () => {
     expect(vi.mocked(api.get).mock.calls[0][1]).toEqual({ params: { page: 1, pageSize: 1, series: 'day', range: '30d' } });
   });
 
-  it('asks for 90 days with a from, since core takes no 90d range, a little inside the 90 days core allows', async () => {
+  it('asks for 90 days with a from and a to exactly 90 days apart, since core takes no 90d range', async () => {
     serve({ current: {} }, 90);
     const before = Date.now();
     await read(90);
     const { params } = vi.mocked(api.get).mock.calls[0][1] as { params: Record<string, unknown> };
     expect(params.range).toBeUndefined();
-    const from = Date.parse(params.from as string);
-    const ninety = 90 * 86_400_000;
-    // Inside the window core allows, and no more than a quarter of an hour short of it.
-    expect(from).toBeGreaterThan(before - ninety);
-    expect(from).toBeLessThan(before - ninety + 15 * 60_000);
+    expect(Date.parse(params.to as string) - Date.parse(params.from as string)).toBe(90 * 86_400_000);
+    // The window ends when the read was made, by the browser's clock.
+    expect(Date.parse(params.to as string)).toBeGreaterThanOrEqual(before);
+    expect(Date.parse(params.to as string)).toBeLessThan(before + 60_000);
   });
 
   it('counts every status for the runs and Failed plus Partly failed for the failures', async () => {
@@ -77,8 +87,8 @@ describe('useRunWindow', () => {
       previous: { Succeeded: 5, Failed: 1, PartiallyFailed: 1 },
     });
     const data = counted(await read());
-    expect(data.runs).toMatchObject({ current: 22, previous: 7 });
-    expect(data.failed).toMatchObject({ current: 5, previous: 2 });
+    expect(data.runs).toMatchObject({ known: true, current: 22, previous: 7 });
+    expect(data.failed).toMatchObject({ known: true, current: 5, previous: 2 });
   });
 
   it('reads status names in any case', async () => {
@@ -92,16 +102,20 @@ describe('useRunWindow', () => {
     expect(counted(await read()).failed).toMatchObject({ current: 5, previous: 1 });
   });
 
-  it('is available only for an answer that carries the window, and says no for a core that counted every run', async () => {
-    serve({ current: { Failed: 900, Succeeded: 900 }, older: true });
-    const result = await read();
-    expect(result.current.data).toEqual({ available: false });
-  });
+  it.each(['window', 'previousStatusCounts', 'statusCounts'])(
+    'is unavailable, and does not throw, for an answer without %s',
+    async (field) => {
+      const body = runWindowBody({ current: { Succeeded: 800, Failed: 120 } }, 30, NOW) as Record<string, unknown>;
+      delete body[field];
+      vi.mocked(api.get).mockResolvedValue({ data: body });
+      const result = await read();
+      expect(result.current.isError).toBe(false);
+      expect(result.current.data).toEqual({ available: false });
+    },
+  );
 
-  it('is unavailable when the previous counts are missing', async () => {
-    const body = runWindowBody({ current: { Failed: 1 } }, 30, NOW) as Record<string, unknown>;
-    delete body.previousStatusCounts;
-    vi.mocked(api.get).mockResolvedValue({ data: body });
+  it('is unavailable for a core that counted every run, which sends none of the three', async () => {
+    serve({ current: { Failed: 900, Succeeded: 900 }, older: true });
     expect((await read()).current.data).toEqual({ available: false });
   });
 
@@ -144,111 +158,135 @@ describe('useRunWindow', () => {
 });
 
 describe('the bars', () => {
-  const day = (n: number, counts: RunsAnswer['current'] = { Succeeded: 1 }) => Array.from({ length: n }, () => counts);
+  const flat = (n: number, counts: RunsAnswer['current'] = { Succeeded: 2 }) => Array.from({ length: n }, () => counts);
 
-  it('draws one bar per day for a short range', async () => {
-    serve({ current: {}, series: day(7) }, 7);
-    expect(counted(await read(7)).runs?.bars).toEqual([1, 1, 1, 1, 1, 1, 1]);
+  it.each([
+    [7, 7, 1],
+    [30, 10, 3],
+    [90, 15, 6],
+  ] as const)('draws %i days as %i bars of equal width, and a flat series flat', async (range, bars, perBar) => {
+    serve({ current: {}, series: flat(range) }, range);
+    const drawn = known(counted(await read(range)).runs).bars;
+    expect(drawn).toHaveLength(bars);
+    expect(drawn?.every((n) => n === 2 * perBar)).toBe(true);
+    const failures = known(counted(await read(range)).failed).bars;
+    expect(failures).toHaveLength(bars);
   });
 
-  it('sums neighbouring days into twelve bars for a long one, keeping every run', async () => {
-    serve({ current: {}, series: day(30) });
-    const bars = counted(await read()).runs?.bars;
-    expect(bars).toHaveLength(12);
-    expect(bars?.reduce((a, b) => a + b, 0)).toBe(30);
+  it('keeps the order, oldest first, and every run of the range', async () => {
+    serve({ current: {}, series: [...flat(29, { Succeeded: 0 }), { Succeeded: 6 }] });
+    const bars = known(counted(await read()).runs).bars;
+    expect(bars?.slice(0, -1).every((n) => n === 0)).toBe(true);
+    expect(bars?.at(-1)).toBe(6);
+  });
+
+  it('drops the oldest bucket when core sends one more than the range has days', async () => {
+    // The first bucket is the edge of the range, partly outside it. Its 100 runs are not in 30 days.
+    serve({ current: {}, series: [{ Succeeded: 100 }, ...flat(30)] });
+    const bars = known(counted(await read()).runs).bars;
+    expect(bars).toHaveLength(10);
+    expect(bars?.every((n) => n === 6)).toBe(true);
   });
 
   it('draws the failures from the failed statuses of each day alone', async () => {
-    const series = [...day(29), { Succeeded: 4, Failed: 2, PartiallyFailed: 1 }];
+    const series = [...flat(29), { Succeeded: 4, Failed: 2, PartiallyFailed: 1 }];
     serve({ current: {}, series });
     const data = counted(await read());
-    expect(data.failed?.bars?.at(-1)).toBe(3);
-    expect(data.failed?.bars?.slice(0, -1).every((n) => n === 0)).toBe(true);
-    expect(data.runs?.bars?.at(-1)).toBeGreaterThan(data.runs?.bars?.[0] ?? 0);
+    const failed = known(data.failed).bars;
+    expect(failed?.at(-1)).toBe(3);
+    expect(failed?.slice(0, -1).every((n) => n === 0)).toBe(true);
+    const runs = known(data.runs).bars;
+    expect(runs?.at(-1)).toBeGreaterThan(runs?.[0] ?? 0);
   });
 
   it('draws none when core sends no series', async () => {
     serve({ current: {} });
     const data = counted(await read());
-    expect(data.runs?.bars).toBeUndefined();
-    expect(data.failed?.bars).toBeUndefined();
+    expect(known(data.runs).bars).toBeUndefined();
+    expect(known(data.failed).bars).toBeUndefined();
   });
 });
 
-describe('what retention leaves of the earlier window', () => {
+describe('what retention leaves of the window and the one before it', () => {
   const failedCase = (days: 7 | 30 | 90, failedRetainedFrom: string | null) => {
     serve({ current: { Failed: 5 }, previous: { Failed: 2 }, failedRetainedFrom }, days);
     return read(days);
   };
 
   it('keeps the earlier failures when the sweep is off', async () => {
-    expect(counted(await failedCase(90, null)).failed).toMatchObject({ current: 5, previous: 2, partial: false });
+    expect(counted(await failedCase(90, null)).failed).toMatchObject({ known: true, current: 5, previous: 2 });
   });
 
   it('keeps them at 30 days under the default 90 days', async () => {
-    expect(counted(await failedCase(30, daysBefore(NOW, 90))).failed).toMatchObject({ previous: 2, partial: false });
+    expect(counted(await failedCase(30, daysBefore(NOW, 90))).failed).toMatchObject({ known: true, previous: 2 });
   });
 
-  it('loses them at 90 days under the default 90 days, and the window itself is whole', async () => {
-    expect(counted(await failedCase(90, daysBefore(NOW, 90))).failed).toMatchObject({ previous: null, partial: false });
-  });
-
-  it('loses them at 30 days when failed runs are kept 14 days, and part of the window is gone', async () => {
-    expect(counted(await failedCase(30, daysBefore(NOW, 14))).failed).toMatchObject({ previous: null, partial: true });
+  it('loses the earlier window at 90 days under the default 90 days, and the window itself is whole', async () => {
+    expect(counted(await failedCase(90, daysBefore(NOW, 90))).failed).toMatchObject({ known: true, current: 5, previous: null });
   });
 
   it('keeps them when the sweep keeps exactly twice the range', async () => {
-    expect(counted(await failedCase(30, daysBefore(NOW, 60))).failed).toMatchObject({ previous: 2 });
+    expect(counted(await failedCase(30, daysBefore(NOW, 60))).failed).toMatchObject({ known: true, previous: 2 });
   });
 
-  it('treats a time it cannot read as not kept', async () => {
-    expect(counted(await failedCase(30, 'soon')).failed).toMatchObject({ previous: null, partial: true });
+  it('is unknown at 30 days when failed runs are kept 14 days, and says so', async () => {
+    expect(counted(await failedCase(30, daysBefore(NOW, 14))).failed).toEqual({ known: false, reason: 'Failed runs are kept 14 days' });
   });
 
-  it('asks the same of the succeeded sweep for the run total, so the default 7 days leaves a 30 day total partial', async () => {
-    serve({ current: { Succeeded: 9 }, previous: { Succeeded: 4 }, succeededRetainedFrom: daysBefore(NOW, 7), failedRetainedFrom: null });
-    const runs = counted(await read()).runs;
-    expect(runs).toMatchObject({ current: 9, previous: null, partial: true });
+  it('is unknown, without naming days, for a time it cannot read', async () => {
+    expect(counted(await failedCase(30, 'soon')).failed).toEqual({ known: false, reason: 'Older runs are not kept' });
   });
 
-  it('asks the failed sweep too for the run total', async () => {
-    serve({ current: { Succeeded: 9 }, previous: { Succeeded: 4 }, succeededRetainedFrom: null, failedRetainedFrom: daysBefore(NOW, 14) });
-    expect(counted(await read()).runs).toMatchObject({ previous: null, partial: true });
+  it('rounds the days down, and says a day in the singular', async () => {
+    const twoDaysAndABit = new Date(NOW - 2.9 * 86_400_000).toISOString();
+    expect(counted(await failedCase(7, twoDaysAndABit)).failed).toEqual({ known: false, reason: 'Failed runs are kept 2 days' });
+    const oneDay = daysBefore(NOW, 1);
+    expect(counted(await failedCase(7, oneDay)).failed).toEqual({ known: false, reason: 'Failed runs are kept 1 day' });
+  });
+
+  it('counts the days to the end of the window core echoed', async () => {
+    // A 90 day read ending 10 days ago, with failed runs kept from 40 days ago: 30 days kept as of its end.
+    vi.mocked(api.get).mockImplementation(async () => ({
+      data: runWindowBody({ current: {}, failedRetainedFrom: daysBefore(NOW, 40) }, 90, NOW, {
+        from: daysBefore(NOW, 100),
+        to: daysBefore(NOW, 10),
+      }),
+    }));
+    expect(counted(await read(90)).failed).toEqual({ known: false, reason: 'Failed runs are kept 30 days' });
+  });
+
+  it('is unknown for the run total when succeeded runs are kept fewer days, the default 7 at 30 days', async () => {
+    serve({ current: { Succeeded: 9 }, succeededRetainedFrom: daysBefore(NOW, 7), failedRetainedFrom: daysBefore(NOW, 90) });
+    const data = counted(await read());
+    expect(data.runs).toEqual({ known: false, reason: 'Succeeded runs are kept 7 days' });
+    // The failed runs of the same 30 days are whole.
+    expect(data.failed).toMatchObject({ known: true });
+  });
+
+  it('is known for the run total at 7 days under the default, with no earlier window', async () => {
+    serve({ current: { Succeeded: 9 }, previous: { Succeeded: 4 }, succeededRetainedFrom: daysBefore(NOW, 7), failedRetainedFrom: daysBefore(NOW, 90) }, 7);
+    expect(counted(await read(7)).runs).toMatchObject({ known: true, current: 9, previous: null });
+  });
+
+  it('is unknown for the run total at 90 days under the default, with failures whole', async () => {
+    serve({ current: { Succeeded: 9, Failed: 2 }, succeededRetainedFrom: daysBefore(NOW, 7), failedRetainedFrom: daysBefore(NOW, 90) }, 90);
+    const data = counted(await read(90));
+    expect(data.runs).toEqual({ known: false, reason: 'Succeeded runs are kept 7 days' });
+    expect(data.failed).toMatchObject({ known: true, current: 2, previous: null });
+  });
+
+  it('names the failed sweep for the run total when only it falls short', async () => {
+    serve({ current: { Succeeded: 9 }, succeededRetainedFrom: null, failedRetainedFrom: daysBefore(NOW, 14) });
+    expect(counted(await read()).runs).toEqual({ known: false, reason: 'Failed runs are kept 14 days' });
   });
 
   it('keeps the total and its earlier window when neither sweep reaches them', async () => {
     serve({ current: { Succeeded: 9 }, previous: { Succeeded: 4 }, succeededRetainedFrom: null, failedRetainedFrom: null });
-    expect(counted(await read()).runs).toMatchObject({ current: 9, previous: 4, partial: false });
+    expect(counted(await read()).runs).toMatchObject({ known: true, current: 9, previous: 4 });
   });
 
-  it('does not let the failed sweep take the failures delta from the succeeded one', async () => {
+  it('does not let the succeeded sweep take the failures delta', async () => {
     serve({ current: { Failed: 5 }, previous: { Failed: 2 }, succeededRetainedFrom: daysBefore(NOW, 7), failedRetainedFrom: null });
-    expect(counted(await read()).failed).toMatchObject({ previous: 2, partial: false });
-  });
-});
-
-describe('a count core capped', () => {
-  it('is unknown for the failures when Failed is capped, and for every total', async () => {
-    serve({ current: { Failed: 1000 }, capped: ['Failed'] });
-    const data = counted(await read());
-    expect(data.failed).toBeNull();
-    expect(data.runs).toBeNull();
-  });
-
-  it('is unknown for the total alone when another status is capped', async () => {
-    serve({ current: { Succeeded: 1000, Failed: 3 }, capped: ['Succeeded'] });
-    const data = counted(await read());
-    expect(data.runs).toBeNull();
-    expect(data.failed).toMatchObject({ current: 3 });
-  });
-
-  it('is read whatever the case of the name', async () => {
-    serve({ current: { Failed: 1000 }, capped: ['failed'] });
-    expect(counted(await read()).failed).toBeNull();
-  });
-
-  it('is exact when core names no capped status', async () => {
-    serve({ current: { Failed: 3 }, capped: [] });
-    expect(counted(await read()).failed).toMatchObject({ current: 3 });
+    expect(counted(await read()).failed).toMatchObject({ known: true, previous: 2 });
   });
 });
