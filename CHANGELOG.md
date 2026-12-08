@@ -9,6 +9,14 @@ moved. Which API a console works against is stated per release instead.
 
 ## [Unreleased]
 
+### Changed
+
+- The quickstart starts console 1.16.0 by default.
+
+## [1.16.0] - 2026-12-05
+
+**Speaks API contracts 1 to 17, which covers barakoCMS 4.0.1 to 5.10.0.** On barakoCMS 5.0.0 and later, Settings export and import go through the config routes and need the `manage_config` capability (import also needs `import_content`), so a role that could import in 1.15.0 may see the buttons disabled.
+
 ### Added
 
 - A content type's page lists its field changes (renames, conversions, removals and recomputes), newest first. A change that finished with skips shows the entries it passed over and can be retried. The list refreshes while a change is running, and an API without the route (or a caller who cannot manage types) leaves the panel out.
@@ -18,6 +26,10 @@ moved. Which API a console works against is stated per release instead.
 
 - The quickstart starts console 1.15.0 by default.
 - Settings, Export and import uses the config routes on a core that has them (API contract 8 or above, barakoCMS 5.0.0 and later). On those cores the buttons need the `manage_config` capability (import also needs `import_content`), so a role that could import before may now see them disabled, with the reason beside them. A file saved by the config export can be imported, including one with a section left out, and an export that could not hold every entry says so. Errors now show as a list of lines. Older cores keep the portability routes.
+
+### Security
+
+- The image builds on `node:22.23.5-alpine` (Alpine 3.25). The 1.15.0 image's base carries openssl (CVE-2026-107494, CVE-2026-124709) and busybox (CVE-2026-140044) versions with High findings that Alpine has fixed.
 
 ## [1.15.0] - 2026-11-26
 
@@ -1076,7 +1088,8 @@ from a commit anyone can point at.
 - The npm package is `barakobrew`, not `admin`, and carries a real version. It is what appears in
   `npm audit`, the SBOM, and every CI log line.
 
-[Unreleased]: https://github.com/BaryoDev/barakoBrew/compare/v1.15.0...HEAD
+[Unreleased]: https://github.com/BaryoDev/barakoBrew/compare/v1.16.0...HEAD
+[1.16.0]: https://github.com/BaryoDev/barakoBrew/releases/tag/v1.16.0
 [1.15.0]: https://github.com/BaryoDev/barakoBrew/releases/tag/v1.15.0
 [1.11.4]: https://github.com/BaryoDev/barakoBrew/releases/tag/v1.11.4
 [1.14.0]: https://github.com/BaryoDev/barakoBrew/releases/tag/v1.14.0
