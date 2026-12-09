@@ -1,5 +1,6 @@
 'use client';
 
+import axios from 'axios';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, isConflict, isForbidden, isNotFound, tenantOfToken, tokenStore, type Paginated } from '@/lib/api';
 import { siteWriteRequest } from '@/hooks/use-site';
@@ -156,8 +157,10 @@ export interface TenantSiteModeResponse {
 
 export type TenantSiteModeState =
     | { kind: 'loading' }
-    /** The API refused the read, or does not know the tenant for this caller. */
+    /** The API refused the read: the caller does not manage this tenant. */
     | { kind: 'forbidden' }
+    /** The API does not know the tenant: it is not registered, or it was erased. */
+    | { kind: 'not-found' }
     | { kind: 'error'; retry: () => void }
     | { kind: 'no-entry' }
     | { kind: 'multiple'; mode: string | null }
@@ -198,13 +201,17 @@ export function useTenantSiteMode(handle: string, enabled = true): TenantSiteMod
     });
 
     if (!on || read.isLoading) return { kind: 'loading' };
-    if (read.isError && (isForbidden(read.error) || isNotFound(read.error))) return { kind: 'forbidden' };
+    if (read.isError && isForbidden(read.error)) return { kind: 'forbidden' };
+    if (read.isError && isNotFound(read.error)) return { kind: 'not-found' };
     if (read.isError || !read.data) return { kind: 'error', retry: () => void read.refetch() };
     const { body, etag } = read.data;
     if (body.multiplePublished) return { kind: 'multiple', mode: body.mode ?? null };
     if (!body.entryId) return { kind: 'no-entry' };
     return { kind: 'ready', mode: body.mode ?? null, etag, version: typeof body.version === 'number' ? body.version : 0 };
 }
+
+/** The 409 the by-handle write answers: a stale event-sourced version, several published entries, an erase running. */
+const isConcurrencyRefusal = (error: unknown) => axios.isAxiosError(error) && error.response?.status === 409;
 
 interface SaveSiteModeByHandleInput {
     handle: string;
@@ -232,8 +239,12 @@ export function useSaveTenantSiteModeByHandle() {
             return { body: response.data, etag: response.headers?.etag as string | undefined };
         },
         onError: (error, { handle }) => {
-            // A refused write means the entry moved on. Read it again so the next save is written against it.
-            if (isConflict(error)) void queryClient.invalidateQueries({ queryKey: tenantSiteModeKey(handle) });
+            // A refused write means the entry moved on: 412 for a stale If-Match, 409 for a stale
+            // event-sourced version (or several published entries). Read it again, so the next save
+            // is written against what is stored and does not send the same stale version again.
+            if (isConflict(error) || isConcurrencyRefusal(error)) {
+                void queryClient.invalidateQueries({ queryKey: tenantSiteModeKey(handle) });
+            }
         },
         ...sessionBound(
             (written: { body: TenantSiteModeResponse; etag: string | undefined }, { handle }: SaveSiteModeByHandleInput) => {

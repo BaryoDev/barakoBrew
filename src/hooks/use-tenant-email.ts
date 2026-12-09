@@ -20,7 +20,7 @@ export interface TenantEmailSettings {
 
 export type TenantEmailState =
     /** An API without the route (404), or a caller without the capability (403). */
-    | { kind: 'unavailable' }
+    | { kind: 'unavailable'; /** Which answer it was, when the by-handle route says why. */ status?: 403 | 404 }
     /** The default tenant, which has no override: the API answers 400 and its mail settings are the host's. */
     | { kind: 'default' }
     | { kind: 'ready'; settings: TenantEmailSettings };
@@ -43,7 +43,8 @@ async function readSender(path: string): Promise<TenantEmailState> {
         const { data } = await api.get<TenantEmailSettings>(path);
         return { kind: 'ready', settings: data };
     } catch (error) {
-        if (isNotFound(error) || isForbidden(error)) return { kind: 'unavailable' };
+        if (isNotFound(error)) return { kind: 'unavailable', status: 404 };
+        if (isForbidden(error)) return { kind: 'unavailable', status: 403 };
         // Only the default tenant's own answer. Any other 400 is a failure to read.
         if (
             axios.isAxiosError(error) &&

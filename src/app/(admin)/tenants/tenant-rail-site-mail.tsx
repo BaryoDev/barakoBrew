@@ -49,8 +49,12 @@ const BY_HANDLE_SCHEMA: ContentTypeDefinition = {
   ],
 } as ContentTypeDefinition;
 
-const BY_HANDLE_REASON: Record<'forbidden' | 'no-entry' | 'multiple' | 'loading', string> = {
+/** Said where the default tenant's mode is shown from the list: its by-handle route answers 400, so it is never asked. */
+export const siteModeDefaultElsewhere = "The default tenant's site mode is set from a session in it.";
+
+const BY_HANDLE_REASON: Record<'forbidden' | 'not-found' | 'no-entry' | 'multiple' | 'loading', string> = {
   forbidden: 'You do not have permission to change the site mode.',
+  'not-found': 'This tenant was not found. It may have been erased.',
   'no-entry': 'This tenant has no site entry yet.',
   multiple: 'This tenant holds more than one published site entry. Leave one before its mode can be changed here.',
   loading: 'Reading the site mode.',
@@ -70,6 +74,7 @@ export function SiteModeBlock({
   listedLabel,
   state,
   byHandle = null,
+  defaultElsewhere = false,
   draft,
   onDraft,
 }: {
@@ -82,6 +87,8 @@ export function SiteModeBlock({
   state: TenantSiteState;
   /** What the by-handle route answered, or null on an API that has none, where `state` is used. */
   byHandle?: TenantSiteModeState | null;
+  /** The default tenant on an API with the by-handle routes, seen from another tenant's session. */
+  defaultElsewhere?: boolean;
   /** The mode picked and not saved yet, or null. */
   draft: string | null;
   onDraft: (mode: string) => void;
@@ -165,7 +172,9 @@ export function SiteModeBlock({
     );
   } else {
     const reason = !inSession
-      ? siteModeElsewhere
+      ? defaultElsewhere
+        ? siteModeDefaultElsewhere
+        : siteModeElsewhere
       : state.kind === 'entry'
         ? READ_ONLY_REASON['no-field']
         : state.kind === 'error'
@@ -218,6 +227,7 @@ export function SiteModeBlock({
  */
 export function MailSenderCard({
   reads,
+  byHandle = false,
   state,
   failed,
   retry,
@@ -226,6 +236,8 @@ export function MailSenderCard({
 }: {
   /** True when the sender of the tenant in the rail can be read: it is the session's, or the API has the by-handle route. */
   reads: boolean;
+  /** The sender is read through the by-handle route, which says why when it refuses. The session route's refusal leaves the card out. */
+  byHandle?: boolean;
   state: TenantEmailState | undefined;
   failed: boolean;
   retry: () => void;
@@ -234,7 +246,7 @@ export function MailSenderCard({
   onChange: (value: string) => void;
 }) {
   if (reads && !state && !failed) return null;
-  if (reads && state?.kind === 'unavailable') return null;
+  if (reads && !byHandle && state?.kind === 'unavailable') return null;
 
   let body: React.ReactNode = null;
   if (!reads) {
@@ -246,6 +258,14 @@ export function MailSenderCard({
         <Button type="button" variant="outline" size="xs" onClick={retry}>
           Try again
         </Button>
+      </p>
+    );
+  } else if (state.kind === 'unavailable') {
+    body = (
+      <p className="text-muted-foreground text-xs">
+        {state.status === 404
+          ? 'This tenant was not found. It may have been erased.'
+          : 'You do not have permission to change the mail sender.'}
       </p>
     );
   } else if (state.kind === 'default') {

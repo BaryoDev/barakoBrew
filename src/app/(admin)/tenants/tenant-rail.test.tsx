@@ -410,7 +410,12 @@ describe('the tenant rail: contract 17, by handle', () => {
 
         const keys = client!.getQueryCache().findAll({ queryKey: ['tenant-by-handle', 'south'] }).map((q) => q.queryKey);
         expect(keys).toEqual(expect.arrayContaining([['tenant-by-handle', 'south', 'site-mode'], ['tenant-by-handle', 'south', 'email']]));
-        expect(client!.getQueryCache().findAll({ queryKey: ['tenant-edit', 'south'] })).toHaveLength(0);
+        // The session reads are only disabled observers here: none has fetched or holds data, and none asked the API.
+        const session = client!.getQueryCache().findAll({ queryKey: ['tenant-edit', 'south'] });
+        for (const query of session) {
+            expect(query.state.fetchStatus, String(query.queryKey)).toBe('idle');
+            expect(query.state.dataUpdatedAt, String(query.queryKey)).toBe(0);
+        }
     });
 
     it('keeps the words for the default tenant, which has no override', async () => {
@@ -455,6 +460,127 @@ describe('the tenant rail: contract 17, by handle', () => {
         expect(await screen.findByTestId('save-report')).toHaveTextContent('Someone else changed the site entry.');
         expect(api.put).toHaveBeenCalledTimes(1);
         await waitFor(() => expect(count('/api/tenants/south/site-mode')).toBeGreaterThan(reads));
+    });
+
+    it('sends the version and the ETag together when the read of a document-type entry carries both', async () => {
+        answer['/api/tenants/south/site-mode'] = () => ({
+            data: SITE_MODE('south', 'Live', { version: 5 }),
+            headers: { etag: '"v5"' },
+        });
+        const rail = await openSouth();
+
+        fireEvent.click(within(rail).getByRole('radio', { name: 'Private' }));
+        fireEvent.click(within(rail).getByRole('button', { name: 'Save' }));
+
+        await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1));
+        expect(puts()[0]).toEqual(['/api/tenants/south/site-mode', { mode: 'Private', version: 5 }, { headers: { 'If-Match': '"v5"' } }]);
+    });
+
+    it('refreshes the session sender read after a sender save for the session tenant', async () => {
+        const rail = await openRail('north.example', 'North club');
+        await within(rail).findByLabelText('From address');
+        const invalidate = vi.spyOn(client!, 'invalidateQueries');
+
+        fireEvent.change(within(rail).getByLabelText('From address'), { target: { value: 'shop@north.example' } });
+        fireEvent.click(within(rail).getByRole('button', { name: 'Save' }));
+
+        await waitFor(() => expect(puts()[0]).toEqual(['/api/tenants/north/email', { fromAddress: 'shop@north.example' }]));
+        await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['tenant-edit', 'north', 'email'], exact: true }));
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['tenant-by-handle', 'north', 'email'], exact: true });
+    });
+
+    it('leaves the session sender read alone after a sender save for another tenant', async () => {
+        const rail = await openSouth();
+        const invalidate = vi.spyOn(client!, 'invalidateQueries');
+
+        fireEvent.change(within(rail).getByLabelText('From address'), { target: { value: 'shop@south.example' } });
+        fireEvent.click(within(rail).getByRole('button', { name: 'Save' }));
+
+        await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['tenant-by-handle', 'south', 'email'], exact: true }));
+        expect(invalidate).not.toHaveBeenCalledWith({ queryKey: ['tenant-edit', 'south', 'email'], exact: true });
+    });
+
+    it('shows the default tenant mode from the list, with no read and no Try again, from another tenant session', async () => {
+        tenants = [NORTH, DEFAULT_TENANT];
+        const rail = await openRail('default.example', 'Default site');
+
+        expect(await within(rail).findByText("The default tenant's site mode is set from a session in it.")).toBeInTheDocument();
+        expect(within(rail).getByTestId('site-mode')).toHaveTextContent('Live');
+        expect(within(rail).queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+        expect(within(rail).queryByRole('radio', { name: 'Holding' })).not.toBeInTheDocument();
+        expect(count('/api/tenants/default/site-mode')).toBe(0);
+        for (const url of SESSION_ROUTES) expect(count(url), url).toBe(0);
+    });
+
+    it('keeps the session routes for the default tenant when the session is in it', async () => {
+        tokenStore.set(tokenFor('default'));
+        tenants = [DEFAULT_TENANT];
+        const rail = await openRail('default.example', 'Default site');
+        await within(rail).findByRole('radio', { name: 'Holding' });
+
+        fireEvent.click(within(rail).getByRole('radio', { name: 'Holding' }));
+        fireEvent.click(within(rail).getByRole('button', { name: 'Save' }));
+
+        await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1));
+        expect(puts()[0]).toEqual([
+            '/api/contents/e-default',
+            { id: 'e-default', data: { Name: 'Site', Mode: 'Holding' }, status: 'Published', version: 3 },
+            { headers: { 'If-Match': '"v3"' } },
+        ]);
+        expect(count('/api/tenants/default/site-mode')).toBe(0);
+    });
+
+    it.each([
+        [403, 'You do not have permission to change the site mode.'],
+        [404, 'This tenant was not found. It may have been erased.'],
+    ])('says what a %i on the site mode read means, with no control', async (status, words) => {
+        answer['/api/tenants/south/site-mode'] = () => {
+            throw refusal(status);
+        };
+        const rail = await openRail('south.example', 'South club');
+
+        expect(await within(rail).findByText(words)).toBeInTheDocument();
+        expect(within(rail).queryByRole('radio', { name: 'Holding' })).not.toBeInTheDocument();
+        expect(within(rail).queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+    });
+
+    it.each([
+        [403, 'You do not have permission to change the mail sender.'],
+        [404, 'This tenant was not found. It may have been erased.'],
+    ])('says why the mail sender is not offered on a %i by handle', async (status, words) => {
+        answer['/api/tenants/south/email'] = () => {
+            throw refusal(status);
+        };
+        const rail = await openRail('south.example', 'South club');
+
+        expect(await within(rail).findByText(words)).toBeInTheDocument();
+        expect(within(rail).getByText('Mail sender')).toBeInTheDocument();
+        expect(within(rail).queryByLabelText('From address')).not.toBeInTheDocument();
+    });
+
+    it('reads the entry again after a 409 and sends the version it read on the next save', async () => {
+        let reads = 0;
+        answer['/api/tenants/south/site-mode'] = () => ({ data: SITE_MODE('south', 'Live', { version: ++reads === 1 ? 7 : 8 }), headers: {} });
+        const rail = await openSouth();
+        vi.mocked(api.put).mockImplementationOnce((async () => {
+            throw refusal(409, { message: 'The entry version has moved on.' });
+        }) as typeof api.put);
+
+        fireEvent.click(within(rail).getByRole('radio', { name: 'Private' }));
+        fireEvent.click(within(rail).getByRole('button', { name: 'Save' }));
+
+        // Core's own words are shown for a 409, and the entry is read again.
+        expect(await screen.findByTestId('save-report')).toHaveTextContent('The entry version has moved on.');
+        await waitFor(() => expect(count('/api/tenants/south/site-mode')).toBe(2));
+        await waitFor(() =>
+            expect((client!.getQueryData(['tenant-by-handle', 'south', 'site-mode']) as { body: { version: number } }).body.version).toBe(8),
+        );
+
+        fireEvent.click(within(rail).getByRole('button', { name: 'Save' }));
+
+        await waitFor(() => expect(api.put).toHaveBeenCalledTimes(2));
+        expect(puts()[0][1]).toEqual({ mode: 'Private', version: 7 });
+        expect(puts()[1][1]).toEqual({ mode: 'Private', version: 8 });
     });
 
     it('asks nothing by handle on an API before contract 17, and says to switch first', async () => {

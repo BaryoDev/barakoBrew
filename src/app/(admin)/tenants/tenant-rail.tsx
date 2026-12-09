@@ -147,9 +147,12 @@ function Body({ tenant, onClose, onPending }: { tenant: Tenant | null; onClose: 
   const inSession = !isNew && sessionTenant === handle;
   const routesByHandle = useByHandleRoutes();
   const byHandle = !isNew && routesByHandle;
-  const site = useTenantSiteEntry(handle, inSession && !byHandle);
+  // The by-handle site mode route answers 400 for the default tenant, so that tenant never uses it:
+  // a session in it keeps the session routes, and from another session the list's mode is shown.
+  const siteByHandleOn = byHandle && handle.toLowerCase() !== 'default';
+  const site = useTenantSiteEntry(handle, inSession && !siteByHandleOn);
   const email = useTenantEmail(handle, inSession && !byHandle);
-  const siteByHandle = useTenantSiteMode(handle, byHandle);
+  const siteByHandle = useTenantSiteMode(handle, siteByHandleOn);
   const emailByHandle = useTenantEmailByHandle(handle, byHandle);
   const senderRead = byHandle ? emailByHandle : email;
 
@@ -196,7 +199,7 @@ function Body({ tenant, onClose, onPending }: { tenant: Tenant | null; onClose: 
       status !== base.status ||
       (signUp ?? null) !== base.signUp ||
       !sameList(domains, base.domains));
-  const siteDirty = byHandle
+  const siteDirty = siteByHandleOn
     ? siteByHandle.kind === 'ready' && modeDraft !== null && !sameMode(modeDraft, readMode(siteByHandle.mode))
     : site.kind === 'entry' && modeDraft !== null && !sameMode(modeDraft, readMode(site.entry.data[SITE_MODE_FIELD]));
   const senderDirty = storedSender !== null && senderDraft !== null && senderDraft.trim() !== storedSender;
@@ -260,7 +263,7 @@ function Body({ tenant, onClose, onPending }: { tenant: Tenant | null; onClose: 
       },
       site: async () => {
         if (modeDraft === null) return;
-        if (byHandle) {
+        if (siteByHandleOn) {
           if (siteByHandle.kind !== 'ready') return;
           await saveModeByHandle.mutateAsync({
             handle: current.slug,
@@ -427,7 +430,8 @@ function Body({ tenant, onClose, onPending }: { tenant: Tenant | null; onClose: 
             listedMode={tenant.siteMode ?? null}
             listedLabel={orDash(tenant.siteMode ? modeLabel(tenant.siteMode) : null)}
             state={site}
-            byHandle={byHandle ? siteByHandle : null}
+            byHandle={siteByHandleOn ? siteByHandle : null}
+            defaultElsewhere={byHandle && !siteByHandleOn && !inSession}
             draft={modeDraft}
             onDraft={setModeDraft}
           />
@@ -517,6 +521,7 @@ function Body({ tenant, onClose, onPending }: { tenant: Tenant | null; onClose: 
         {!isNew && (
           <MailSenderCard
             reads={inSession || byHandle}
+            byHandle={byHandle}
             state={senderRead.data}
             failed={senderRead.isError && !senderRead.data}
             retry={() => void senderRead.refetch()}
