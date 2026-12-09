@@ -80,6 +80,9 @@ export default function LoginPage() {
   // The address /api/auth/otp/verify identifies the account by. On the device path the server says
   // where it mailed; on the email path the user typed it.
   const [email, setEmail] = useState('');
+  // The value the server returned with the device approval code. Held in state only, and sent back
+  // with that code and no other. Empty when the server sent none (a core before 6.0).
+  const [approvalChallenge, setApprovalChallenge] = useState<string | null>(null);
   const [codeError, setCodeError] = useState<string | null>(null);
 
   // The API host, so an operator can see which instance this page is signing into. Read on the
@@ -109,6 +112,7 @@ export default function LoginPage() {
     goTo('form');
     setChallengeToken(null);
     setEmail('');
+    setApprovalChallenge(null);
   };
 
   const selectMethod = (id: string) => {
@@ -117,15 +121,17 @@ export default function LoginPage() {
   };
 
   const flow: SignInFlow = {
-    needsDeviceCode(address, message) {
+    needsDeviceCode(address, message, challenge) {
       // The password has done its job. It is not kept while the page waits for a code.
       setPassword('');
       setEmail(address);
+      setApprovalChallenge(challenge || null);
       goTo('device');
       toast.info(message ?? 'Check your email for a device approval code.');
     },
     codeRequested(address, message) {
       setEmail(address);
+      setApprovalChallenge(null);
       goTo('code');
       // The endpoint answers identically whether or not the address is registered, so this
       // repeats what it said rather than claiming an email was sent.
@@ -133,6 +139,7 @@ export default function LoginPage() {
     },
     needsMfa(token) {
       setPassword('');
+      setApprovalChallenge(null);
       setChallengeToken(token);
       goTo('mfa');
     },
@@ -168,8 +175,10 @@ export default function LoginPage() {
   const handleEmailCode = (code: string) => {
     if (!email) return;
     setCodeError(null);
+    // Only the device path carries the challenge. A code the user asked for by email does not.
+    const challenge = step === 'device' && approvalChallenge ? { approvalChallenge } : {};
     verifyDevice.mutate(
-      { email, code },
+      { email, code, ...challenge },
       {
         onSuccess: (data) => {
           // A correct email code on an MFA account owes a second factor and issues no tokens, so
@@ -192,6 +201,10 @@ export default function LoginPage() {
       { email },
       {
         onSuccess: (data) => {
+          // A resend issues a sign-in code, not another approval code. The old challenge belongs to
+          // the first approval code, and sending it would make the server look only at that one, so
+          // it is dropped unless the answer brings a new one.
+          if (step === 'device') setApprovalChallenge(data.approvalChallenge || null);
           toast.info(quiet ? 'If that email is registered, a new code is on its way.' : (data.message ?? 'If that email is registered, a new code has been sent.'));
           onSent?.();
         },
