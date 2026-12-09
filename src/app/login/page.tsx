@@ -201,7 +201,10 @@ export default function LoginPage() {
       { email },
       {
         onSuccess: (data) => {
-          if (step === 'device' && data.approvalChallenge) setApprovalChallenge(data.approvalChallenge);
+          // A resend issues a sign-in code, not another approval code. The old challenge belongs to
+          // the first approval code, and sending it would make the server look only at that one, so
+          // it is dropped unless the answer brings a new one.
+          if (step === 'device') setApprovalChallenge(data.approvalChallenge || null);
           toast.info(quiet ? 'If that email is registered, a new code is on its way.' : (data.message ?? 'If that email is registered, a new code has been sent.'));
           onSent?.();
         },

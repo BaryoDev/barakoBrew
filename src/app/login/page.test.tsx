@@ -302,6 +302,22 @@ describe('the device approval challenge', () => {
         expect(verifyMutate.mock.calls[0][0]).toEqual({ email: 'ana@cafe.example', code: '123456' });
     });
 
+    it('is dropped by a resend whose answer carries none, so the resent code is not refused', () => {
+        loginMutate.mockImplementation((_creds, opts) =>
+            opts.onSuccess({ requiresDeviceApproval: true, email: 'ana@cafe.example', approvalChallenge: 'challenge-1' })
+        );
+        requestMutate.mockImplementation((_input, opts) => opts.onSuccess({ message: 'sent' }));
+        render(<LoginPage />);
+        signInWithPassword();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Send a new code' }));
+        submitCode('Device approval code');
+
+        expect(verifyMutate).toHaveBeenCalledTimes(1);
+        expect(verifyMutate.mock.calls[0][0]).toEqual({ email: 'ana@cafe.example', code: '123456' });
+        expect(Object.keys(verifyMutate.mock.calls[0][0])).not.toContain('approvalChallenge');
+    });
+
     it('is replaced by the one a resend returns', () => {
         loginMutate.mockImplementation((_creds, opts) =>
             opts.onSuccess({ requiresDeviceApproval: true, email: 'ana@cafe.example', approvalChallenge: 'challenge-1' })
