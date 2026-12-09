@@ -1,7 +1,7 @@
 'use client';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, isConflict, isForbidden, isNotFound, type Paginated } from '@/lib/api';
+import { api, isConflict, isForbidden, isNotFound, tenantOfToken, tokenStore, type Paginated } from '@/lib/api';
 import { siteWriteRequest } from '@/hooks/use-site';
 import { SITE_MODE_FIELD } from '@/lib/site-mode';
 import { SITE_TYPE } from '@/lib/site-settings';
@@ -138,5 +138,115 @@ export function useSaveTenantSiteMode() {
             // The entry is the session tenant's, which is the one the Site screen holds.
             void queryClient.invalidateQueries({ queryKey: ['contents'] });
         }),
+    });
+}
+
+/** What `GET` and `PUT /api/tenants/{handle}/site-mode` answer. */
+export interface TenantSiteModeResponse {
+    tenant: string;
+    /** The site entry the mode is read from and written to, or null when the tenant has no published one. */
+    entryId: string | null;
+    /** The stored mode, or null when there is none. */
+    mode: string | null;
+    /** More than one published site entry: a write is refused until one is left. */
+    multiplePublished: boolean;
+    /** The entry's event stream version, zero when there is none. */
+    version: number;
+}
+
+export type TenantSiteModeState =
+    | { kind: 'loading' }
+    /** The API refused the read, or does not know the tenant for this caller. */
+    | { kind: 'forbidden' }
+    | { kind: 'error'; retry: () => void }
+    | { kind: 'no-entry' }
+    | { kind: 'multiple'; mode: string | null }
+    | {
+          kind: 'ready';
+          mode: string | null;
+          /** The ETag the read came with, sent back as `If-Match`. */
+          etag: string | undefined;
+          version: number;
+      };
+
+/** Everything read for one tenant through the by-handle site mode route sits under this. */
+export const tenantSiteModeKey = (handle: string) => ['tenant-by-handle', handle, 'site-mode'] as const;
+
+interface SiteModeRead {
+    body: TenantSiteModeResponse;
+    etag: string | undefined;
+}
+
+/**
+ * The site mode of the named tenant, read through `GET /api/tenants/{handle}/site-mode` (contract 17).
+ * It is asked for whichever tenant the rail shows. The route is the rail's alone: the session routes
+ * of `useTenantSiteEntry` are never asked for it.
+ */
+export function useTenantSiteMode(handle: string, enabled = true): TenantSiteModeState {
+    const on = enabled && handle !== '';
+    const read = useQuery({
+        queryKey: tenantSiteModeKey(handle),
+        queryFn: async (): Promise<SiteModeRead> => {
+            const response = await api.get<TenantSiteModeResponse>(`/api/tenants/${encodeURIComponent(handle)}/site-mode`);
+            return { body: response.data, etag: response.headers?.etag };
+        },
+        enabled: on,
+        retry: retryOnce,
+        staleTime: 0,
+        refetchOnMount: 'always',
+        refetchOnWindowFocus: false,
+    });
+
+    if (!on || read.isLoading) return { kind: 'loading' };
+    if (read.isError && (isForbidden(read.error) || isNotFound(read.error))) return { kind: 'forbidden' };
+    if (read.isError || !read.data) return { kind: 'error', retry: () => void read.refetch() };
+    const { body, etag } = read.data;
+    if (body.multiplePublished) return { kind: 'multiple', mode: body.mode ?? null };
+    if (!body.entryId) return { kind: 'no-entry' };
+    return { kind: 'ready', mode: body.mode ?? null, etag, version: typeof body.version === 'number' ? body.version : 0 };
+}
+
+interface SaveSiteModeByHandleInput {
+    handle: string;
+    mode: string;
+    /** From the read: the ETag goes as `If-Match`, a version above zero in the body. */
+    etag: string | undefined;
+    version: number;
+}
+
+/**
+ * Writes the named tenant's site mode through `PUT /api/tenants/{handle}/site-mode`. The body is the
+ * mode, and the entry's version when it has one (an event-sourced site type takes it where a document
+ * type takes `If-Match`). One write, never retried here. When the handle is the tenant the session is
+ * in, the session's site entry reads and the Site screen's queries are refreshed too.
+ */
+export function useSaveTenantSiteModeByHandle() {
+    const queryClient = useQueryClient();
+    return useMutation({
+        mutationFn: async ({ handle, mode, etag, version }: SaveSiteModeByHandleInput) => {
+            const response = await api.put<TenantSiteModeResponse>(
+                `/api/tenants/${encodeURIComponent(handle)}/site-mode`,
+                version > 0 ? { mode, version } : { mode },
+                etag ? { headers: { 'If-Match': etag } } : undefined,
+            );
+            return { body: response.data, etag: response.headers?.etag as string | undefined };
+        },
+        onError: (error, { handle }) => {
+            // A refused write means the entry moved on. Read it again so the next save is written against it.
+            if (isConflict(error)) void queryClient.invalidateQueries({ queryKey: tenantSiteModeKey(handle) });
+        },
+        ...sessionBound(
+            (written: { body: TenantSiteModeResponse; etag: string | undefined }, { handle }: SaveSiteModeByHandleInput) => {
+                queryClient.setQueryData<SiteModeRead>(tenantSiteModeKey(handle), written);
+                void queryClient.invalidateQueries({ queryKey: tenantSiteModeKey(handle), exact: true });
+                // The tenants table reads the mode of each tenant's published entry.
+                void queryClient.invalidateQueries({ queryKey: ['tenants'], exact: true });
+                if (tenantOfToken(tokenStore.token) === handle) {
+                    // The entry is the session tenant's, which is the one the Site screen holds.
+                    void queryClient.invalidateQueries({ queryKey: siteKey(handle) });
+                    void queryClient.invalidateQueries({ queryKey: ['contents'] });
+                }
+            },
+        ),
     });
 }

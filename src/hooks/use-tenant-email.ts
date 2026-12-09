@@ -2,7 +2,7 @@
 
 import axios from 'axios';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, apiErrorList, apiErrorMessage, isForbidden, isNotFound } from '@/lib/api';
+import { api, apiErrorList, apiErrorMessage, isForbidden, isNotFound, tenantOfToken, tokenStore } from '@/lib/api';
 import { saysDefaultTenant } from '@/lib/tenant-email';
 import { sessionBound } from '@/lib/session-bound';
 
@@ -32,29 +32,38 @@ export type TenantEmailState =
 export const tenantEmailKey = (handle: string) => ['tenant-edit', handle, 'email'] as const;
 
 /**
+ * The key of one tenant's sender read by handle. Apart from `tenantEmailKey` on purpose: the session
+ * route and the by-handle route are different reads, and one answer never stands in for the other.
+ */
+export const tenantEmailByHandleKey = (handle: string) => ['tenant-by-handle', handle, 'email'] as const;
+
+/** Turns what a read of a tenant's sender answered into the state the rail draws. */
+async function readSender(path: string): Promise<TenantEmailState> {
+    try {
+        const { data } = await api.get<TenantEmailSettings>(path);
+        return { kind: 'ready', settings: data };
+    } catch (error) {
+        if (isNotFound(error) || isForbidden(error)) return { kind: 'unavailable' };
+        // Only the default tenant's own answer. Any other 400 is a failure to read.
+        if (
+            axios.isAxiosError(error) &&
+            error.response?.status === 400 &&
+            saysDefaultTenant([...apiErrorList(error), apiErrorMessage(error, '')])
+        ) {
+            return { kind: 'default' };
+        }
+        throw error;
+    }
+}
+
+/**
  * The sender of the tenant the session is in. The API reads the tenant from the session, so this is
  * asked only when the rail's tenant is that one: a call for any other tenant is refused.
  */
 export function useTenantEmail(handle: string, enabled = true) {
     return useQuery({
         queryKey: tenantEmailKey(handle),
-        queryFn: async (): Promise<TenantEmailState> => {
-            try {
-                const { data } = await api.get<TenantEmailSettings>('/api/tenant-settings/email');
-                return { kind: 'ready', settings: data };
-            } catch (error) {
-                if (isNotFound(error) || isForbidden(error)) return { kind: 'unavailable' };
-                // Only the default tenant's own answer. Any other 400 is a failure to read.
-                if (
-                    axios.isAxiosError(error) &&
-                    error.response?.status === 400 &&
-                    saysDefaultTenant([...apiErrorList(error), apiErrorMessage(error, '')])
-                ) {
-                    return { kind: 'default' };
-                }
-                throw error;
-            }
-        },
+        queryFn: () => readSender('/api/tenant-settings/email'),
         enabled: enabled && handle !== '',
         staleTime: 0,
         refetchOnMount: 'always',
@@ -75,6 +84,43 @@ export function useSaveTenantEmail() {
             // The answer is the whole sender as stored, so it replaces what the rail read.
             const next: TenantEmailState = { kind: 'ready', settings };
             queryClient.setQueryData(tenantEmailKey(handle), next);
+        }),
+    });
+}
+
+/**
+ * The sender of the named tenant, read through `GET /api/tenants/{handle}/email` (contract 17). It is
+ * asked for whichever tenant the rail shows, the session's or not. A tenant the caller does not
+ * manage answers 404, and that is left out the way a 403 is.
+ */
+export function useTenantEmailByHandle(handle: string, enabled = true) {
+    return useQuery({
+        queryKey: tenantEmailByHandleKey(handle),
+        queryFn: () => readSender(`/api/tenants/${encodeURIComponent(handle)}/email`),
+        enabled: enabled && handle !== '',
+        staleTime: 0,
+        refetchOnMount: 'always',
+        refetchOnWindowFocus: false,
+    });
+}
+
+/**
+ * Sets or clears the named tenant's sender through `PUT /api/tenants/{handle}/email`. The body is the
+ * one the session route takes: only `fromAddress`, so the stored key is left alone. When the handle
+ * is the tenant the session is in, the session read is refreshed too.
+ */
+export function useSaveTenantEmailByHandle() {
+    const queryClient = useQueryClient();
+    return useMutation({
+        mutationFn: async ({ handle, fromAddress }: { handle: string; fromAddress: string }) =>
+            (await api.put<TenantEmailSettings>(`/api/tenants/${encodeURIComponent(handle)}/email`, { fromAddress })).data,
+        ...sessionBound((settings: TenantEmailSettings, { handle }: { handle: string; fromAddress: string }) => {
+            const next: TenantEmailState = { kind: 'ready', settings };
+            queryClient.setQueryData(tenantEmailByHandleKey(handle), next);
+            void queryClient.invalidateQueries({ queryKey: tenantEmailByHandleKey(handle), exact: true });
+            if (tenantOfToken(tokenStore.token) === handle) {
+                void queryClient.invalidateQueries({ queryKey: tenantEmailKey(handle), exact: true });
+            }
         }),
     });
 }
