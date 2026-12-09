@@ -20,8 +20,19 @@ import {
   type Tenant,
   type TenantStatus,
 } from '@/hooks/use-tenants';
-import { useTenantEmail, useSaveTenantEmail } from '@/hooks/use-tenant-email';
-import { useTenantSiteEntry, useSaveTenantSiteMode } from '@/hooks/use-tenant-site-mode';
+import { useByHandleRoutes } from '@/hooks/use-by-handle-routes';
+import {
+  useTenantEmail,
+  useSaveTenantEmail,
+  useTenantEmailByHandle,
+  useSaveTenantEmailByHandle,
+} from '@/hooks/use-tenant-email';
+import {
+  useTenantSiteEntry,
+  useSaveTenantSiteMode,
+  useTenantSiteMode,
+  useSaveTenantSiteModeByHandle,
+} from '@/hooks/use-tenant-site-mode';
 import { apiErrorMessage, isConflict } from '@/lib/api';
 import { SITE_MODE_FIELD, modeLabel, readMode, sameMode } from '@/lib/site-mode';
 import { MailSenderCard, SiteModeBlock, sectionLabel } from './tenant-rail-site-mail';
@@ -126,12 +137,21 @@ function Body({ tenant, onClose, onPending }: { tenant: Tenant | null; onClose: 
   const verify = useVerifyDomain();
   const saveSender = useSaveTenantEmail();
   const saveMode = useSaveTenantSiteMode();
-  // The API reads the tenant for the site entry and the sender from the session. For any other
-  // tenant it would refuse both, so nothing is asked and the rail shows them read only.
+  const saveSenderByHandle = useSaveTenantEmailByHandle();
+  const saveModeByHandle = useSaveTenantSiteModeByHandle();
+  // From contract 17 the API reads and writes the site mode and the sender of any tenant the caller
+  // manages by its handle, so the rail asks for the tenant it shows. Before that the API reads the
+  // tenant from the session and refuses both for any other tenant, so nothing is asked and the rail
+  // shows them read only.
   const sessionTenant = useCurrentTenant();
   const inSession = !isNew && sessionTenant === handle;
-  const site = useTenantSiteEntry(handle, inSession);
-  const email = useTenantEmail(handle, inSession);
+  const routesByHandle = useByHandleRoutes();
+  const byHandle = !isNew && routesByHandle;
+  const site = useTenantSiteEntry(handle, inSession && !byHandle);
+  const email = useTenantEmail(handle, inSession && !byHandle);
+  const siteByHandle = useTenantSiteMode(handle, byHandle);
+  const emailByHandle = useTenantEmailByHandle(handle, byHandle);
+  const senderRead = byHandle ? emailByHandle : email;
 
   const readStatus = tenant ? tenantStatus(tenant) : 'Active';
   const [name, setName] = useState(tenant?.name ?? '');
@@ -169,15 +189,16 @@ function Body({ tenant, onClose, onPending }: { tenant: Tenant | null; onClose: 
   const problems = domainProblems(domains);
   const reported = tenant?.domains !== undefined || isNew;
 
-  const storedSender = email.data?.kind === 'ready' ? email.data.settings.fromAddress : null;
+  const storedSender = senderRead.data?.kind === 'ready' ? senderRead.data.settings.fromAddress : null;
   const tenantDirty =
     !isNew &&
     (name.trim() !== base.name ||
       status !== base.status ||
       (signUp ?? null) !== base.signUp ||
       !sameList(domains, base.domains));
-  const siteDirty =
-    site.kind === 'entry' && modeDraft !== null && !sameMode(modeDraft, readMode(site.entry.data[SITE_MODE_FIELD]));
+  const siteDirty = byHandle
+    ? siteByHandle.kind === 'ready' && modeDraft !== null && !sameMode(modeDraft, readMode(siteByHandle.mode))
+    : site.kind === 'entry' && modeDraft !== null && !sameMode(modeDraft, readMode(site.entry.data[SITE_MODE_FIELD]));
   const senderDirty = storedSender !== null && senderDraft !== null && senderDraft.trim() !== storedSender;
   const canSave =
     name.trim().length > 0 &&
@@ -238,12 +259,25 @@ function Body({ tenant, onClose, onPending }: { tenant: Tenant | null; onClose: 
         setBase({ name: name.trim(), status, signUp: signUp ?? null, domains: input.domains.slice() });
       },
       site: async () => {
-        if (site.kind !== 'entry' || modeDraft === null) return;
-        await saveMode.mutateAsync({ handle: current.slug, entry: site.entry, mode: modeDraft });
+        if (modeDraft === null) return;
+        if (byHandle) {
+          if (siteByHandle.kind !== 'ready') return;
+          await saveModeByHandle.mutateAsync({
+            handle: current.slug,
+            mode: modeDraft,
+            etag: siteByHandle.etag,
+            version: siteByHandle.version,
+          });
+        } else {
+          if (site.kind !== 'entry') return;
+          await saveMode.mutateAsync({ handle: current.slug, entry: site.entry, mode: modeDraft });
+        }
         setModeDraft(null);
       },
       sender: async () => {
-        await saveSender.mutateAsync({ handle: current.slug, fromAddress: (senderDraft ?? '').trim() });
+        const fromAddress = (senderDraft ?? '').trim();
+        if (byHandle) await saveSenderByHandle.mutateAsync({ handle: current.slug, fromAddress });
+        else await saveSender.mutateAsync({ handle: current.slug, fromAddress });
         setSenderDraft(null);
       },
     };
@@ -393,6 +427,7 @@ function Body({ tenant, onClose, onPending }: { tenant: Tenant | null; onClose: 
             listedMode={tenant.siteMode ?? null}
             listedLabel={orDash(tenant.siteMode ? modeLabel(tenant.siteMode) : null)}
             state={site}
+            byHandle={byHandle ? siteByHandle : null}
             draft={modeDraft}
             onDraft={setModeDraft}
           />
@@ -481,10 +516,10 @@ function Body({ tenant, onClose, onPending }: { tenant: Tenant | null; onClose: 
 
         {!isNew && (
           <MailSenderCard
-            inSession={inSession}
-            state={email.data}
-            failed={email.isError && !email.data}
-            retry={() => void email.refetch()}
+            reads={inSession || byHandle}
+            state={senderRead.data}
+            failed={senderRead.isError && !senderRead.data}
+            retry={() => void senderRead.refetch()}
             value={senderDraft ?? storedSender ?? ''}
             onChange={setSenderDraft}
           />

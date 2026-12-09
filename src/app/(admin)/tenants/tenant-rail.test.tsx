@@ -27,6 +27,7 @@ globalThis.ResizeObserver ??= class {
 };
 
 const { api, tokenStore, tenantOfToken } = await import('@/lib/api');
+const { __resetContractForTests, recordContractVersion } = await import('@/lib/api-contract');
 const { toast } = await import('sonner');
 const { default: QueryProvider } = await import('@/components/query-provider');
 const { default: TenantsPage } = await import('./page');
@@ -85,6 +86,14 @@ function entry(id: string, mode: string, status = 'Published') {
 }
 
 const SENDER = (tenant: string, fromAddress: string) => ({ tenant, apiKeySet: true, fromAddress });
+const SITE_MODE = (tenant: string, mode: string | null, extra: Record<string, unknown> = {}) => ({
+    tenant,
+    entryId: mode === null ? null : `e-${tenant}`,
+    mode,
+    multiplePublished: false,
+    version: 0,
+    ...extra,
+});
 
 let tenants: unknown[] = [NORTH];
 /** Per-test answers for one route, keyed by url. */
@@ -100,6 +109,7 @@ beforeEach(() => {
     answer = {};
     // The session is in north. A test about another tenant opens a different row.
     tokenStore.set(tokenFor('north'));
+    __resetContractForTests();
     vi.mocked(toast.success).mockReset();
     vi.mocked(toast.error).mockReset();
     vi.mocked(api.get).mockReset();
@@ -109,6 +119,12 @@ beforeEach(() => {
         const tenant = tenantOfToken(tokenStore.token) ?? '';
         if (answer[url]) return answer[url]();
         if (url === '/api/tenants') return page(tenants);
+        // The by-handle routes name the tenant in the path, and answer for it whoever the session is.
+        const byHandle = /^\/api\/tenants\/([^/]+)\/(email|site-mode)$/.exec(url);
+        if (byHandle?.[2] === 'email') return { data: SENDER(byHandle[1], `hello@${byHandle[1]}.example`) };
+        if (byHandle?.[2] === 'site-mode') {
+            return { data: SITE_MODE(byHandle[1], byHandle[1] === 'south' ? 'Live' : 'Holding'), headers: { etag: '"v9"' } };
+        }
         if (url === '/api/tenants/members') return page([]);
         if (url === '/api/tenants/members/roles') return page([]);
         if (url === '/api/me') throw refusal(404);
@@ -122,6 +138,11 @@ beforeEach(() => {
         throw new Error(`unexpected GET ${url}`);
     }) as typeof api.get);
     vi.mocked(api.put).mockImplementation((async (url: string, body: Record<string, unknown>) => {
+        const byHandle = /^\/api\/tenants\/([^/]+)\/(email|site-mode)$/.exec(url);
+        if (byHandle?.[2] === 'email') return { data: { tenant: byHandle[1], apiKeySet: true, ...body } };
+        if (byHandle?.[2] === 'site-mode') {
+            return { data: SITE_MODE(byHandle[1], String(body.mode)), headers: { etag: '"v10"' } };
+        }
         if (url.startsWith('/api/tenants/')) return { data: NORTH };
         if (url === '/api/tenant-settings/email') return { data: { tenant: 'north', apiKeySet: true, ...body } };
         if (url.startsWith('/api/contents/')) return { data: { id: url.slice('/api/contents/'.length), version: 4 } };
@@ -294,6 +315,163 @@ describe('the tenant rail: a tenant the session is not in', () => {
         const east = await screen.findByRole('dialog', { name: 'East club' });
         expect(within(east).getByText('This tenant has no site mode yet.')).toBeInTheDocument();
         expect(within(east).getByTestId('site-mode')).toHaveTextContent('\u2013');
+    });
+});
+
+describe('the tenant rail: contract 17, by handle', () => {
+    const SESSION_ROUTES = [...SERVER_ROUTES, '/api/contents/e-south'];
+    const BY_HANDLE_ROUTES = ['/api/tenants/south/site-mode', '/api/tenants/south/email'];
+
+    beforeEach(() => {
+        tenants = [NORTH, SOUTH];
+        recordContractVersion('17');
+    });
+
+    async function openSouth() {
+        const rail = await openRail('south.example', 'South club');
+        // Both are read for south, by its handle, though the session is in north.
+        await within(rail).findByRole('radio', { name: 'Private' });
+        await within(rail).findByLabelText('From address');
+        return rail;
+    }
+
+    it('sets the site mode of a tenant the session is not in, by its handle', async () => {
+        const rail = await openSouth();
+        expect(within(rail).getByRole('radio', { name: 'Live' })).toBeChecked();
+        expect(within(rail).queryByText(ELSEWHERE_SITE)).not.toBeInTheDocument();
+        expect(within(rail).queryByText(ELSEWHERE_MAIL)).not.toBeInTheDocument();
+
+        fireEvent.click(within(rail).getByRole('radio', { name: 'Private' }));
+        fireEvent.click(within(rail).getByRole('button', { name: 'Save' }));
+
+        await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1));
+        expect(puts()[0]).toEqual(['/api/tenants/south/site-mode', { mode: 'Private' }, { headers: { 'If-Match': '"v9"' } }]);
+        for (const url of SESSION_ROUTES) expect(count(url), url).toBe(0);
+        expect(putUrls()).not.toContain('/api/tenant-settings/email');
+    });
+
+    it('sends the version of an event-sourced entry in the body', async () => {
+        answer['/api/tenants/south/site-mode'] = () => ({ data: SITE_MODE('south', 'Live', { version: 7 }), headers: {} });
+        const rail = await openSouth();
+
+        fireEvent.click(within(rail).getByRole('radio', { name: 'Holding' }));
+        fireEvent.click(within(rail).getByRole('button', { name: 'Save' }));
+
+        await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1));
+        expect(puts()[0]).toEqual(['/api/tenants/south/site-mode', { mode: 'Holding', version: 7 }, undefined]);
+    });
+
+    it('sets the mail sender of a tenant the session is not in, by its handle, and sends only the address', async () => {
+        const rail = await openSouth();
+        expect(within(rail).getByLabelText('From address')).toHaveValue('hello@south.example');
+
+        fireEvent.change(within(rail).getByLabelText('From address'), { target: { value: ' shop@south.example ' } });
+        fireEvent.click(within(rail).getByRole('button', { name: 'Save' }));
+
+        await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1));
+        expect(puts()[0]).toEqual(['/api/tenants/south/email', { fromAddress: 'shop@south.example' }]);
+        for (const url of SESSION_ROUTES) expect(count(url), url).toBe(0);
+        expect(putUrls()).not.toContain('/api/tenant-settings/email');
+    });
+
+    it('sends the mode and the sender in one save, each to its own route', async () => {
+        const rail = await openSouth();
+
+        fireEvent.click(within(rail).getByRole('radio', { name: 'Private' }));
+        fireEvent.change(within(rail).getByLabelText('From address'), { target: { value: '' } });
+        fireEvent.click(within(rail).getByRole('button', { name: 'Save' }));
+
+        await waitFor(() => expect(api.put).toHaveBeenCalledTimes(2));
+        expect(putUrls()).toEqual(['/api/tenants/south/site-mode', '/api/tenants/south/email']);
+        expect(puts()[1][1]).toEqual({ fromAddress: '' });
+    });
+
+    it('reads the session tenant by its handle too, and refreshes the session reads after a save', async () => {
+        const rail = await openRail('north.example', 'North club');
+        await within(rail).findByRole('radio', { name: 'Holding' });
+        await within(rail).findByLabelText('From address');
+        expect(getUrls()).toContain('/api/tenants/north/site-mode');
+        expect(getUrls()).toContain('/api/tenants/north/email');
+        for (const url of SERVER_ROUTES) expect(count(url), url).toBe(0);
+        const invalidate = vi.spyOn(client!, 'invalidateQueries');
+
+        fireEvent.click(within(rail).getByRole('radio', { name: 'Live' }));
+        fireEvent.click(within(rail).getByRole('button', { name: 'Save' }));
+
+        await waitFor(() => expect(puts()[0]).toEqual(['/api/tenants/north/site-mode', { mode: 'Live' }, { headers: { 'If-Match': '"v9"' } }]));
+        await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['contents'] }));
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['tenant-edit', 'north', 'site'] });
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['tenants'], exact: true });
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['tenant-by-handle', 'north', 'site-mode'], exact: true });
+    });
+
+    it('keeps the by-handle reads under keys of their own', async () => {
+        await openSouth();
+
+        const keys = client!.getQueryCache().findAll({ queryKey: ['tenant-by-handle', 'south'] }).map((q) => q.queryKey);
+        expect(keys).toEqual(expect.arrayContaining([['tenant-by-handle', 'south', 'site-mode'], ['tenant-by-handle', 'south', 'email']]));
+        expect(client!.getQueryCache().findAll({ queryKey: ['tenant-edit', 'south'] })).toHaveLength(0);
+    });
+
+    it('keeps the words for the default tenant, which has no override', async () => {
+        tenants = [NORTH, { ...SOUTH, slug: 'default', name: 'Default site', domains: ['default.example'] }];
+        answer['/api/tenants/default/email'] = () => {
+            throw refusal(400, { errors: { generalErrors: ['The default tenant has no override.'] } });
+        };
+        const rail = await openRail('default.example', 'Default site');
+
+        expect(await within(rail).findByText(HOST_DEFAULT)).toBeInTheDocument();
+        expect(within(rail).getByText(/The default tenant sends as the host does\./)).toBeInTheDocument();
+        expect(within(rail).getByText(/Account mail \(codes, resets\) always uses the host sender\./)).toBeInTheDocument();
+        expect(within(rail).queryByLabelText('From address')).not.toBeInTheDocument();
+    });
+
+    it('says why the mode cannot be changed when the tenant holds more than one published entry', async () => {
+        answer['/api/tenants/south/site-mode'] = () => ({ data: SITE_MODE('south', 'Private', { multiplePublished: true }), headers: {} });
+        const rail = await openRail('south.example', 'South club');
+
+        expect(await within(rail).findByText(/holds more than one published site entry/)).toBeInTheDocument();
+        expect(within(rail).queryByRole('radio', { name: 'Holding' })).not.toBeInTheDocument();
+    });
+
+    it('says the tenant has no site entry yet when the route reports no mode', async () => {
+        answer['/api/tenants/south/site-mode'] = () => ({ data: SITE_MODE('south', null), headers: {} });
+        const rail = await openRail('south.example', 'South club');
+
+        expect(await within(rail).findByText('This tenant has no site entry yet.')).toBeInTheDocument();
+        expect(within(rail).queryByRole('radio', { name: 'Holding' })).not.toBeInTheDocument();
+    });
+
+    it('tells the operator the entry changed, reads it again and does not write twice, on a refused write', async () => {
+        vi.mocked(api.put).mockImplementation((async () => {
+            throw refusal(412);
+        }) as typeof api.put);
+        const rail = await openSouth();
+        const reads = count('/api/tenants/south/site-mode');
+
+        fireEvent.click(within(rail).getByRole('radio', { name: 'Private' }));
+        fireEvent.click(within(rail).getByRole('button', { name: 'Save' }));
+
+        expect(await screen.findByTestId('save-report')).toHaveTextContent('Someone else changed the site entry.');
+        expect(api.put).toHaveBeenCalledTimes(1);
+        await waitFor(() => expect(count('/api/tenants/south/site-mode')).toBeGreaterThan(reads));
+    });
+
+    it('asks nothing by handle on an API before contract 17, and says to switch first', async () => {
+        __resetContractForTests();
+        recordContractVersion('16');
+        const rail = await openRail('south.example', 'South club');
+
+        expect(await within(rail).findByText(ELSEWHERE_SITE)).toBeInTheDocument();
+        expect(within(rail).getByText(ELSEWHERE_MAIL)).toBeInTheDocument();
+        expect(within(rail).queryByRole('radio', { name: 'Holding' })).not.toBeInTheDocument();
+        expect(within(rail).queryByLabelText('From address')).not.toBeInTheDocument();
+        fireEvent.click(within(rail).getByLabelText(/^Suspended/));
+        fireEvent.click(within(rail).getByRole('button', { name: 'Save and suspend' }));
+        await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1));
+
+        expect(putUrls()).toEqual(['/api/tenants/south']);
+        for (const url of [...SESSION_ROUTES, ...BY_HANDLE_ROUTES]) expect(count(url), url).toBe(0);
     });
 });
 
