@@ -222,6 +222,108 @@ describe('Email me a code from the authenticator step', () => {
     });
 });
 
+describe('the device approval challenge', () => {
+    beforeEach(() => {
+        listed = ['password', 'email-code'];
+        loginMutate.mockReset();
+        verifyMutate.mockReset();
+        requestMutate.mockReset();
+    });
+
+    const signInWithPassword = () => {
+        fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'ana' } });
+        fireEvent.change(screen.getByLabelText('Password', { exact: true }), { target: { value: 'correct-password' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    };
+    const submitCode = (label: string) => {
+        fireEvent.change(screen.getByLabelText(label), { target: { value: '123456' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    };
+
+    it('is sent with the device approval code when the login answer carried one', () => {
+        loginMutate.mockImplementation((_creds, opts) =>
+            opts.onSuccess({ requiresDeviceApproval: true, email: 'ana@cafe.example', approvalChallenge: 'challenge-1' })
+        );
+        render(<LoginPage />);
+
+        signInWithPassword();
+        submitCode('Device approval code');
+
+        expect(verifyMutate).toHaveBeenCalledTimes(1);
+        expect(verifyMutate.mock.calls[0][0]).toEqual({
+            email: 'ana@cafe.example',
+            code: '123456',
+            approvalChallenge: 'challenge-1',
+        });
+    });
+
+    it('is not sent when the login answer had none, so a core before 6.0 still works', () => {
+        loginMutate.mockImplementation((_creds, opts) =>
+            opts.onSuccess({ requiresDeviceApproval: true, email: 'ana@cafe.example' })
+        );
+        render(<LoginPage />);
+
+        signInWithPassword();
+        submitCode('Device approval code');
+
+        expect(verifyMutate).toHaveBeenCalledTimes(1);
+        expect(verifyMutate.mock.calls[0][0]).toEqual({ email: 'ana@cafe.example', code: '123456' });
+        expect(Object.keys(verifyMutate.mock.calls[0][0])).not.toContain('approvalChallenge');
+    });
+
+    it('is not sent with a sign-in code the user asked for by email', () => {
+        render(<LoginPage />);
+        fireEvent.click(screen.getByRole('button', { name: 'Forgot it?' }));
+        fireEvent.change(screen.getByLabelText('Email address'), { target: { value: 'ana@cafe.example' } });
+        requestMutate.mockImplementation((_input, opts) => opts.onSuccess({ message: 'sent' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Email me a code' }));
+
+        submitCode('Sign-in code');
+
+        expect(verifyMutate).toHaveBeenCalledTimes(1);
+        expect(verifyMutate.mock.calls[0][0]).toEqual({ email: 'ana@cafe.example', code: '123456' });
+    });
+
+    it('is dropped on going back, so it never reaches a later email code sign-in', () => {
+        loginMutate.mockImplementation((_creds, opts) =>
+            opts.onSuccess({ requiresDeviceApproval: true, email: 'ana@cafe.example', approvalChallenge: 'challenge-1' })
+        );
+        render(<LoginPage />);
+        signInWithPassword();
+        fireEvent.click(screen.getByRole('button', { name: 'Not you? Go back' }));
+
+        fireEvent.click(screen.getByRole('button', { name: 'Forgot it?' }));
+        fireEvent.change(screen.getByLabelText('Email address'), { target: { value: 'ana@cafe.example' } });
+        requestMutate.mockImplementation((_input, opts) => opts.onSuccess({ message: 'sent' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Email me a code' }));
+        submitCode('Sign-in code');
+
+        expect(verifyMutate).toHaveBeenCalledTimes(1);
+        expect(verifyMutate.mock.calls[0][0]).toEqual({ email: 'ana@cafe.example', code: '123456' });
+    });
+
+    it('is replaced by the one a resend returns', () => {
+        loginMutate.mockImplementation((_creds, opts) =>
+            opts.onSuccess({ requiresDeviceApproval: true, email: 'ana@cafe.example', approvalChallenge: 'challenge-1' })
+        );
+        requestMutate.mockImplementation((_input, opts) =>
+            opts.onSuccess({ message: 'sent', approvalChallenge: 'challenge-2' })
+        );
+        render(<LoginPage />);
+        signInWithPassword();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Send a new code' }));
+        submitCode('Device approval code');
+
+        expect(verifyMutate).toHaveBeenCalledTimes(1);
+        expect(verifyMutate.mock.calls[0][0]).toEqual({
+            email: 'ana@cafe.example',
+            code: '123456',
+            approvalChallenge: 'challenge-2',
+        });
+    });
+});
+
 describe('the pre-auth instance card on the login page', () => {
     it('shows reachability only, nothing from inside the tenant', () => {
         listed = ['password', 'email-code'];

@@ -12,7 +12,7 @@ export interface SignInTokens {
  */
 export interface SignInFlow {
     /** The password was right, the device is new, and the server mailed a code to this address. */
-    needsDeviceCode(email: string, message?: string): void;
+    needsDeviceCode(email: string, message?: string, approvalChallenge?: string): void;
     /** A passwordless code was requested for this address. */
     codeRequested(email: string, message?: string): void;
     /** A second factor is owed. The challenge token completes it. */

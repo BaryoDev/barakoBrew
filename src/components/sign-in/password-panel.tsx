@@ -35,7 +35,7 @@ export function PasswordPanel({ flow, form }: SignInPanelProps) {
                             setError('This device needs approval, but the server did not say where the code was sent.');
                             return;
                         }
-                        flow.needsDeviceCode(data.email, data.message);
+                        flow.needsDeviceCode(data.email, data.message, data.approvalChallenge);
                         return;
                     }
                     flow.signedIn();

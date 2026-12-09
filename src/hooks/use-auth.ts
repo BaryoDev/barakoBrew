@@ -28,6 +28,11 @@ interface LoginResponse {
     mfaChallengeToken?: string;
     /** True when the device needs email approval instead (a separate second step). */
     requiresDeviceApproval?: boolean;
+    /**
+     * With `requiresDeviceApproval`: an opaque value that goes with the emailed code, sent back to
+     * /api/auth/otp/verify. Absent on a core before 6.0.
+     */
+    approvalChallenge?: string;
     message?: string;
     email?: string;
 }
@@ -187,7 +192,7 @@ export function useLogin() {
  */
 export function useVerifyDeviceCode() {
     return useMutation({
-        mutationFn: async (input: { email: string; code: string }) => {
+        mutationFn: async (input: { email: string; code: string; approvalChallenge?: string }) => {
             const { data } = await api.post<LoginResponse>('/api/auth/otp/verify', input);
             // No tokens when a second factor is still owed; the caller moves to the MFA step.
             if (data.token) startSession(data.token);
@@ -210,7 +215,7 @@ export function useVerifyDeviceCode() {
 export function useRequestSignInCode() {
     return useMutation({
         mutationFn: async (input: { email: string }) => {
-            const { data } = await api.post<{ message: string }>('/api/auth/otp/request', input);
+            const { data } = await api.post<{ message: string; approvalChallenge?: string }>('/api/auth/otp/request', input);
             return data;
         },
     });
