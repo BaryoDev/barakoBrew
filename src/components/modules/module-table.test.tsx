@@ -8,7 +8,7 @@ vi.mock('sonner', () => ({
     toast: Object.assign(toastFn, { success: vi.fn(), error: vi.fn() }),
 }));
 
-const { ModuleTable, nextSort } = await import('./module-table');
+const { ModuleBody, ModuleTable, nextSort } = await import('./module-table');
 import type { ModuleRow, ModuleBodyProps } from './module-table';
 
 const rows: ModuleRow[] = [
@@ -352,5 +352,24 @@ describe('ModuleTable drawer', () => {
         await userEvent.click(screen.getAllByTestId('module-row')[1]);
         await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Resolve' }));
         await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    });
+});
+
+describe('the stats tiles', () => {
+    it('are drawn when the screen has numbers to show', () => {
+        render(<ModuleBody {...propsFor({ stats: [{ label: 'Things', value: 3 }] })} />);
+        expect(screen.getByTestId('module-stats')).toHaveTextContent('Things');
+        expect(screen.getByTestId('module-stats')).toHaveTextContent('3');
+    });
+
+    it('are left off when a screen gives none, and the table still draws', () => {
+        render(<ModuleBody {...propsFor({ stats: undefined })} />);
+        expect(screen.queryByTestId('module-stats')).toBeNull();
+        expect(screen.getAllByTestId('module-row')).toHaveLength(3);
+    });
+
+    it('are left off for an empty list too', () => {
+        render(<ModuleBody {...propsFor({ stats: [] })} />);
+        expect(screen.queryByTestId('module-stats')).toBeNull();
     });
 });

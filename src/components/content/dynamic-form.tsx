@@ -7,6 +7,7 @@ import { ChoiceField } from '@/components/content/choice-field';
 import { MenuItemsField } from '@/components/content/menu-items-field';
 import { BlocksField } from '@/components/content/blocks-field';
 import { FileField } from '@/components/content/file-field';
+import { StringListField } from '@/components/content/string-list-field';
 import { InlineImageField } from '@/components/content/inline-image-field';
 import { ReferenceListField } from '@/components/content/reference-list-field';
 import { ImageUrlField } from '@/components/site/image-url-field';
@@ -132,6 +133,12 @@ export function DynamicForm({
                     }
                 />
             );
+        }
+
+        // A list of plain strings. Only a screen a module declares sets this hint, so a content type
+        // with a list field keeps the JSON editor.
+        if (type === 'array' && field.editor === 'strings') {
+            return <StringListField field={field} label={label} value={value} error={error} onChange={set} />;
         }
 
         if (type === 'choice') {
