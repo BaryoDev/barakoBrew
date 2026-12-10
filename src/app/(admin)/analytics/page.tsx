@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { PageHeader } from '@/components/patterns/page-header';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   Select,
@@ -14,9 +14,12 @@ import {
 import { Button } from '@/components/ui/button';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { AddWebsiteDialog } from '@/components/analytics/add-website-dialog';
-import { Sparkline } from '@/components/analytics/sparkline';
+import { BarChart } from '@/components/analytics/bar-chart';
+import { ErrorState } from '@/components/patterns/error-state';
 import { MetricMark } from '@/components/analytics/marks';
 import { IconAnalytics, IconRefresh } from '@/components/icons';
+import { sharesOf } from '@/lib/analytics-shares';
+import { pageviewSlots } from '@/lib/analytics-series';
 import {
   useAnalyticsWebsites,
   useAnalyticsSummary,
@@ -28,9 +31,17 @@ import {
   type StatValue,
 } from '@/hooks/use-analytics';
 
-const RANGES: AnalyticsRange[] = ['24h', '7d', '30d', '90d'];
+const RANGES: Array<{ value: AnalyticsRange; label: string }> = [
+  { value: '24h', label: '24 hours' },
+  { value: '7d', label: '7 days' },
+  { value: '30d', label: '30 days' },
+  { value: '90d', label: '90 days' },
+];
 
 const nf = new Intl.NumberFormat();
+
+/** How many rows each breakdown card asks for. Its percentages are shares of these rows. */
+const METRIC_LIMIT = 8;
 
 function formatDuration(seconds: number): string {
   if (!seconds || seconds < 1) return '0s';
@@ -76,8 +87,8 @@ export default function AnalyticsPage() {
                 onValueChange={(v) => setRange(v as AnalyticsRange)}
               >
                 {RANGES.map((r) => (
-                  <SegmentedControlItem key={r} value={r}>
-                    {r}
+                  <SegmentedControlItem key={r.value} value={r.value}>
+                    {r.label}
                   </SegmentedControlItem>
                 ))}
               </SegmentedControl>
@@ -118,13 +129,13 @@ export default function AnalyticsPage() {
           <Summary websiteId={websiteId} range={range} />
           <Trend websiteId={websiteId} range={range} />
 
-          <div className="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-3">
+          <div className="mt-3 grid grid-cols-1 gap-3.5 lg:grid-cols-3">
             <MetricCard title="Top pages" websiteId={websiteId} range={range} type="path" mono />
             <MetricCard title="Referrers" websiteId={websiteId} range={range} type="referrer" empty="Direct visits only" />
             <MetricCard title="Countries" websiteId={websiteId} range={range} type="country" country />
           </div>
 
-          <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-3">
+          <div className="mt-3.5 grid grid-cols-1 gap-3.5 lg:grid-cols-3">
             <MetricCard title="Devices" websiteId={websiteId} range={range} type="device" />
             <MetricCard title="Operating systems" websiteId={websiteId} range={range} type="os" />
             <MetricCard title="Browsers" websiteId={websiteId} range={range} type="browser" />
@@ -144,21 +155,23 @@ export default function AnalyticsPage() {
 function delta(s?: StatValue): { pct: number; up: boolean } | null {
   if (!s || !s.previous) return null;
   const pct = ((s.value - s.previous) / s.previous) * 100;
-  if (!isFinite(pct) || Math.abs(pct) < 0.5) return null;
-  return { pct: Math.round(pct), up: pct >= 0 };
+  const rounded = Math.round(pct);
+  // A change that rounds to 0 shows no direction. Math.round(-0.5) is -0, which would print "▼ 0%".
+  if (!isFinite(pct) || rounded === 0) return null;
+  return { pct: rounded, up: pct >= 0 };
 }
 
 function StatCard({ label, value, s }: { label: string; value: string; s?: StatValue }) {
   const d = delta(s);
   return (
-    <Card className="gap-2 py-5">
+    <Card className="gap-2 py-[18px]">
       <CardHeader>
-        <CardTitle className="text-muted-foreground text-xs font-medium">{label}</CardTitle>
+        <CardTitle className="text-muted-foreground text-[13px] font-normal">{label}</CardTitle>
       </CardHeader>
       <CardContent>
-        <p className="font-display text-2xl font-semibold tabular-nums">{value}</p>
+        <p className="font-display text-[30px] leading-none font-semibold tracking-[-0.03em] tabular-nums">{value}</p>
         {d && (
-          <p className={`mt-1 text-xs ${d.up ? 'text-emerald-600' : 'text-rose-600'}`}>
+          <p className={`mt-2 text-xs ${d.up ? 'text-success' : 'text-destructive'}`}>
             {d.up ? '▲' : '▼'} {Math.abs(d.pct)}% vs previous
           </p>
         )}
@@ -167,11 +180,13 @@ function StatCard({ label, value, s }: { label: string; value: string; s?: StatV
   );
 }
 
+const STAT_GRID = 'grid grid-cols-[repeat(auto-fit,minmax(170px,1fr))] gap-3';
+
 function Summary({ websiteId, range }: { websiteId?: string; range: AnalyticsRange }) {
   const { data, isLoading } = useAnalyticsSummary(websiteId, range);
   if (isLoading) {
     return (
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <div className={STAT_GRID}>
         {Array.from({ length: 4 }).map((_, i) => (
           <Skeleton key={i} className="h-28 w-full" />
         ))}
@@ -182,51 +197,40 @@ function Summary({ websiteId, range }: { websiteId?: string; range: AnalyticsRan
   const bounceRate = visits > 0 ? Math.round(((data?.bounces.value ?? 0) / visits) * 100) : 0;
   const avgTime = visits > 0 ? (data?.totalTime.value ?? 0) / visits : 0;
   return (
-    <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+    <div className={STAT_GRID} data-testid="stats">
       <StatCard label="Visitors" value={nf.format(data?.visitors.value ?? 0)} s={data?.visitors} />
-      <StatCard label="Pageviews" value={nf.format(data?.pageviews.value ?? 0)} s={data?.pageviews} />
-      <StatCard label="Avg. visit" value={formatDuration(avgTime)} />
+      <StatCard label="Page views" value={nf.format(data?.pageviews.value ?? 0)} s={data?.pageviews} />
       <StatCard label="Bounce rate" value={`${bounceRate}%`} />
+      <StatCard label="Avg. visit" value={formatDuration(avgTime)} />
     </div>
   );
 }
 
 function Trend({ websiteId, range }: { websiteId?: string; range: AnalyticsRange }) {
-  const { data, isLoading } = useAnalyticsSeries(websiteId, range, { comparePrevious: true });
-  const previous = data?.previous?.pageviews.map((p) => p.y);
-  const hasPrevious = !!previous && previous.length > 0;
+  const { data, isLoading, isError, error, refetch } = useAnalyticsSeries(websiteId, range, { comparePrevious: true });
   return (
-    <Card className="mt-6">
-      <CardHeader className="flex flex-row items-center justify-between gap-4">
-        <CardTitle className="text-sm font-medium">Pageviews over time</CardTitle>
-        {data && data.pageviews.length > 0 && (
-          <div className="text-muted-foreground flex items-center gap-4 text-xs">
-            <span className="flex items-center gap-1.5">
-              <span className="bg-primary inline-block h-0.5 w-4" aria-hidden />
-              This period
-            </span>
-            {hasPrevious ? (
-              <span className="flex items-center gap-1.5">
-                <span className="border-muted-foreground inline-block w-4 border-t-2 border-dashed" aria-hidden />
-                Previous period
-              </span>
-            ) : (
-              <span>No previous period from this API</span>
-            )}
-          </div>
-        )}
+    <Card className="mt-3 gap-3 py-5">
+      <CardHeader>
+        <CardTitle className="text-[15px] font-semibold">Pageviews over time</CardTitle>
       </CardHeader>
       <CardContent>
         {isLoading ? (
-          <Skeleton className="h-24 w-full" />
+          <Skeleton className="h-40 w-full" />
+        ) : isError ? (
+          <ErrorState entity="the chart" error={error} onRetry={() => refetch()} className="py-8" />
         ) : data && data.pageviews.length > 0 ? (
-          <Sparkline values={data.pageviews.map((p) => p.y)} previous={previous} height={96} />
+          <BarChart points={pageviewSlots(data)} noun="pageviews" />
         ) : (
           <p className="text-muted-foreground text-sm">No visits in this period yet.</p>
         )}
       </CardContent>
     </Card>
   );
+}
+
+/** A share that rounds to 0 for a row that has traffic reads "<1%", not "0%". Display only. */
+function shareText(share: number, count: number): string {
+  return share === 0 && count > 0 ? '<1%' : `${share}%`;
 }
 
 function MetricCard({
@@ -246,25 +250,30 @@ function MetricCard({
   country?: boolean;
   empty?: string;
 }) {
-  const { data, isLoading } = useAnalyticsMetric(websiteId, type, range, 8);
-  const max = Math.max(1, ...(data?.map((r) => r.y) ?? [1]));
+  const { data, isLoading } = useAnalyticsMetric(websiteId, type, range, METRIC_LIMIT);
+  const shares = sharesOf(data?.map((r) => r.y) ?? []);
   return (
-    <Card>
+    <Card className="gap-3 py-[18px]">
       <CardHeader>
-        <CardTitle className="text-sm font-medium">{title}</CardTitle>
+        <CardTitle className="text-sm font-semibold">{title}</CardTitle>
+        <CardDescription className="text-xs">Share of the top {METRIC_LIMIT}</CardDescription>
       </CardHeader>
-      <CardContent className="space-y-1.5">
+      <CardContent className="space-y-1">
         {isLoading ? (
-          Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-6 w-full" />)
+          Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-8 w-full" />)
         ) : data && data.length > 0 ? (
-          data.map((row) => {
+          data.map((row, i) => {
             const label = row.x || (type === 'referrer' ? 'Direct' : '(none)');
             return (
-              <div key={label} className="relative flex items-center justify-between gap-2 rounded px-2 py-1 text-sm">
-                {/* Proportional bar behind the row, like Umami's own breakdowns. */}
+              <div
+                key={label}
+                data-testid="metric-row"
+                className="relative flex items-center justify-between gap-2 overflow-hidden rounded-lg px-2.5 py-[7px] text-[13.5px]"
+              >
+                {/* Proportional bar behind the row: its share of the rows listed. */}
                 <span
-                  className="bg-primary/10 absolute inset-y-0 left-0 rounded"
-                  style={{ width: `${(row.y / max) * 100}%` }}
+                  className="bg-accent absolute inset-y-0 left-0"
+                  style={{ width: `${shares[i]}%` }}
                   aria-hidden
                 />
                 <span className={`relative z-10 flex min-w-0 items-center gap-2 ${mono ? 'font-mono text-xs' : ''}`}>
@@ -272,7 +281,12 @@ function MetricCard({
                   {country && flag(row.x) ? <span className="mr-1.5">{flag(row.x)}</span> : null}
                   <span className="truncate">{label}</span>
                 </span>
-                <span className="relative z-10 font-mono text-xs tabular-nums">{nf.format(row.y)}</span>
+                <span className="relative z-10 flex shrink-0 items-baseline gap-2 font-mono text-xs tabular-nums">
+                  <span data-testid="metric-count">{nf.format(row.y)}</span>
+                  <span data-testid="metric-share" className="text-muted-foreground w-9 text-right">
+                    {shareText(shares[i], row.y)}
+                  </span>
+                </span>
               </div>
             );
           })

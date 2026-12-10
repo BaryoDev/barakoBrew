@@ -43,7 +43,12 @@ export interface PreviousSeries {
 }
 
 export interface AnalyticsSeries {
+  /** The bucket size: `hour` or `day`. */
   unit: string;
+  /** The window these points cover. The service sends only the buckets that had traffic, so the
+   * window is what says which buckets were quiet. */
+  from?: string;
+  to?: string;
   pageviews: SeriesPoint[];
   sessions: SeriesPoint[];
   /** The window of the same length just before this one. Only present when asked for with
