@@ -143,9 +143,9 @@ export function ModuleBody(props: ModuleBodyProps) {
                     ))}
                 </div>
             )}
-            <div className="grid gap-4 min-[1180px]:grid-cols-[minmax(0,1.5fr)_minmax(320px,1fr)]">
+            <div className={cn('grid gap-4', side && 'min-[1180px]:grid-cols-[minmax(0,1.5fr)_minmax(320px,1fr)]')}>
                 <ModuleTable {...props} />
-                <div className="space-y-4">{side}</div>
+                {side && <div className="space-y-4">{side}</div>}
             </div>
         </>
     );
