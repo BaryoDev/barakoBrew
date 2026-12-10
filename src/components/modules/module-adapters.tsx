@@ -7,7 +7,6 @@ import { useAccess } from '@/hooks/use-access';
 import { isForbidden } from '@/lib/api';
 import { useAccounts, accountTypeLabel } from '@/hooks/use-accounting';
 import { useClientErrors, useResolveClientError } from '@/hooks/use-errors';
-import { useFeatureFlags, useToggleFeatureFlag } from '@/hooks/use-feature-flags';
 import { deleteRefusal, useDeleteFile, useFiles, FILES_PAGE_SIZE } from '@/hooks/use-files';
 import { useForms, useSetForm } from '@/hooks/use-forms';
 import { formatBytes } from '@/lib/files';
@@ -78,53 +77,6 @@ function PrimaryLink({ href, label, capability }: { href: string; label: string;
         </Button>
     );
 }
-
-const FeatureFlagsBody: Adapter = ({ side }) => {
-    const q = useFeatureFlags();
-    const toggle = useToggleFeatureFlag();
-    const list = Array.isArray(q.data) ? q.data : null;
-    const rows: ModuleRow[] = (list ?? []).map((f) => ({
-        id: f.key,
-        title: f.key,
-        on: f.enabled,
-        sort: { updated: f.updatedAt },
-        cells: { key: f.key, rollout: f.rolloutPercent ?? 0, updated: date(f.updatedAt), enabled: f.enabled ? 'On' : 'Off' },
-        fields: [
-            { label: 'Description', value: shown(f.description) },
-            { label: 'State', value: f.enabled ? 'On' : 'Off', tone: f.enabled ? 'success' : 'muted' },
-            { label: 'Rollout', value: `${f.rolloutPercent ?? 0}%` },
-            { label: 'Tenants', value: shown((f.tenantSlugs ?? []).join(', ')) },
-            { label: 'Users', value: shown((f.userEmails ?? []).join(', ')) },
-            { label: 'Updated', value: date(f.updatedAt) },
-        ],
-        actions: [{ kind: 'toggle', label: f.enabled ? 'Turn off' : 'Turn on' }],
-    }));
-    const on = rows.filter((r) => r.on).length;
-    return (
-        <ModuleBody
-            moduleLabel="Feature flags"
-            title="Flags"
-            noun="flags"
-            side={side}
-            stats={[
-                { label: 'Flags', value: rows.length },
-                { label: 'On', value: on },
-                { label: 'Off', value: rows.length - on },
-            ]}
-            columns={[
-                { key: 'key', label: 'Flag', kind: 'mono' },
-                { key: 'rollout', label: 'Rollout', kind: 'number', format: (v) => `${v}%` },
-                { key: 'updated', label: 'Updated', kind: 'date' },
-                { key: 'enabled', label: 'State', kind: 'switch' },
-            ]}
-            rows={rows}
-            primary={<PrimaryLink href="/feature-flags" label="Manage flags" capability="manage_feature_flags" />}
-            state={stateOf(q, list !== null)}
-            callFor={(r) => `POST /api/feature-flags/admin/${encodeURIComponent(r.id)}/toggle`}
-            onToggle={(r) => toggle.mutateAsync(r.id)}
-        />
-    );
-};
 
 const FormsBody: Adapter = ({ side }) => {
     const q = useForms();
@@ -319,7 +271,6 @@ const AccountingBody: Adapter = ({ side }) => {
 };
 
 const ADAPTERS: Record<string, Adapter> = {
-    [MODULE.featureFlags]: FeatureFlagsBody,
     [MODULE.forms]: FormsBody,
     [MODULE.files]: FilesBody,
     Diagnostics: DiagnosticsBody,
