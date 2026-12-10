@@ -64,7 +64,8 @@ export interface ModuleBodyProps {
     moduleLabel: string;
     title: string;
     noun: string;
-    stats: StatTile[];
+    /** The three tiles above the table. A screen with nothing to count leaves them off. */
+    stats?: StatTile[];
     columns: ModuleColumn[];
     rows: ModuleRow[];
     state?: TableState;
@@ -130,19 +131,21 @@ export function ModuleBody(props: ModuleBodyProps) {
     const { stats, side } = props;
     return (
         <>
-            <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-3" data-testid="module-stats">
-                {stats.slice(0, 3).map((s) => (
-                    <Card key={s.label} className="gap-1 px-5 py-4">
-                        <div className="text-muted-foreground text-[12px] font-bold">{s.label}</div>
-                        <div className="font-display text-[28px] leading-none font-semibold tracking-[-0.03em] tabular-nums">
-                            {s.value}
-                        </div>
-                    </Card>
-                ))}
-            </div>
-            <div className="grid gap-4 min-[1180px]:grid-cols-[minmax(0,1.5fr)_minmax(320px,1fr)]">
+            {stats && stats.length > 0 && (
+                <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-3" data-testid="module-stats">
+                    {stats.slice(0, 3).map((s) => (
+                        <Card key={s.label} className="gap-1 px-5 py-4">
+                            <div className="text-muted-foreground text-[12px] font-bold">{s.label}</div>
+                            <div className="font-display text-[28px] leading-none font-semibold tracking-[-0.03em] tabular-nums">
+                                {s.value}
+                            </div>
+                        </Card>
+                    ))}
+                </div>
+            )}
+            <div className={cn('grid gap-4', side && 'min-[1180px]:grid-cols-[minmax(0,1.5fr)_minmax(320px,1fr)]')}>
                 <ModuleTable {...props} />
-                <div className="space-y-4">{side}</div>
+                {side && <div className="space-y-4">{side}</div>}
             </div>
         </>
     );

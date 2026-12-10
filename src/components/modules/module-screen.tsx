@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils';
 import type { ModuleSummary } from '@/types/modules';
 import { ModuleAdapterBody } from './module-adapters';
 import { ModuleConfigurationCard } from './module-configuration-card';
+import { ModuleScreensCard } from './module-screens-card';
 import { ModuleStateBadge } from './module-state-badge';
 import { TryItCard, hasDemo } from './try-it-card';
 import { GLYPH } from './module-tile';
@@ -64,6 +65,7 @@ export function ModuleScreen({ module, children }: { module: ModuleSummary; chil
     const state = moduleState(module);
     const config = (
         <>
+            <ModuleScreensCard module={module} />
             {hasDemo(module.name) && <TryItCard name={module.name} />}
             <ModuleConfigurationCard name={module.name} enabled={state === 'enabled'} />
         </>

@@ -1,13 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
 import axios, { AxiosError } from 'axios';
 
 vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
 
 const hooks = vi.hoisted(() => ({
-    flags: { data: undefined as unknown, isLoading: false, isError: false, error: undefined as unknown },
-    errors: { data: undefined as unknown, isLoading: false, isError: false },
+    errors: { data: undefined as unknown, isLoading: false, isError: false, error: undefined as unknown },
     accounts: { data: undefined as unknown, isLoading: false, isError: false },
     files: { data: undefined as unknown, isLoading: false, isError: false },
     forms: { data: undefined as unknown, isLoading: false, isError: false },
@@ -21,10 +19,6 @@ vi.mock('@/hooks/use-files', async (importOriginal) => ({
     useFiles: () => hooks.files,
     useDeleteFile: () => ({ mutateAsync: vi.fn() }),
 }));
-vi.mock('@/hooks/use-feature-flags', () => ({
-    useFeatureFlags: () => hooks.flags,
-    useToggleFeatureFlag: () => ({ mutateAsync: vi.fn() }),
-}));
 vi.mock('@/hooks/use-errors', () => ({
     useClientErrors: () => hooks.errors,
     useResolveClientError: () => ({ mutateAsync: vi.fn() }),
@@ -34,7 +28,7 @@ vi.mock('@/hooks/use-accounting', () => ({
     accountTypeLabel: (t: string) => t,
 }));
 
-const access = vi.hoisted(() => ({ held: new Set<string>(['upload_files', 'manage_feature_flags', 'manage_forms']) }));
+const access = vi.hoisted(() => ({ held: new Set<string>(['upload_files', 'manage_forms']) }));
 vi.mock('@/hooks/use-access', () => ({
     useAccess: () => ({ can: (c: string) => access.held.has(c) }),
 }));
@@ -87,31 +81,20 @@ describe('truncated lists', () => {
     });
 });
 
-describe('call text', () => {
-    it('encodes a flag key in the drawer call', async () => {
-        hooks.flags.data = [
-            { key: 'a/b c', description: '', enabled: false, tenantSlugs: [], userEmails: [], rolloutPercent: 0, updatedAt: '' },
-        ];
-        render(<ModuleAdapterBody name="FeatureFlags" side={null} />);
-        await userEvent.click(screen.getAllByTestId('module-row')[0]);
-        expect(await screen.findByText('POST /api/feature-flags/admin/a%2Fb%20c/toggle')).toBeTruthy();
-    });
-});
-
 describe('list failures', () => {
     const failWith = (error: unknown) => {
-        hooks.flags.data = undefined;
-        hooks.flags.isError = true;
-        hooks.flags.error = error;
+        hooks.errors.data = undefined;
+        hooks.errors.isError = true;
+        hooks.errors.error = error;
     };
     const reset = () => {
-        hooks.flags.isError = false;
-        hooks.flags.error = undefined;
+        hooks.errors.isError = false;
+        hooks.errors.error = undefined;
     };
 
     it('says the user lacks permission on a 403, not the generic failure', () => {
         failWith(refusal(403, {}));
-        render(<ModuleAdapterBody name="FeatureFlags" side={null} />);
+        render(<ModuleAdapterBody name="Diagnostics" side={null} />);
         expect(screen.getByText(/You do not have permission to view this module/)).toBeTruthy();
         expect(screen.queryByText('Could not load this list.')).toBeNull();
         reset();
@@ -119,7 +102,7 @@ describe('list failures', () => {
 
     it('keeps the generic failure on a 500', () => {
         failWith(refusal(500, {}));
-        render(<ModuleAdapterBody name="FeatureFlags" side={null} />);
+        render(<ModuleAdapterBody name="Diagnostics" side={null} />);
         expect(screen.getByText('Could not load this list.')).toBeTruthy();
         expect(screen.queryByText(/You do not have permission/)).toBeNull();
         reset();
@@ -127,7 +110,7 @@ describe('list failures', () => {
 
     it('keeps the generic failure on an error with no status', () => {
         failWith(new Error('network'));
-        render(<ModuleAdapterBody name="FeatureFlags" side={null} />);
+        render(<ModuleAdapterBody name="Diagnostics" side={null} />);
         expect(screen.getByText('Could not load this list.')).toBeTruthy();
         reset();
     });
@@ -141,12 +124,6 @@ describe('primary action', () => {
         expect(upload.getAttribute('href')).toBe('/files');
     });
 
-    it('shows Manage flags on Feature flags and links to the flags page', () => {
-        hooks.flags.data = [];
-        render(<ModuleAdapterBody name="FeatureFlags" side={null} />);
-        expect(screen.getByRole('link', { name: 'Manage flags' }).getAttribute('href')).toBe('/feature-flags');
-    });
-
     it('shows Manage forms on Forms and links to the forms settings page', () => {
         hooks.forms.data = { kind: 'forms', forms: [] };
         render(<ModuleAdapterBody name="Forms" side={null} />);
@@ -154,18 +131,17 @@ describe('primary action', () => {
     });
 
     it('hides a primary from a user without its capability', () => {
-        hooks.flags.data = [];
         hooks.forms.data = { kind: 'forms', forms: [] };
         hooks.files.data = { items: [], totalItems: 0 };
         access.held.clear();
         try {
-            for (const name of ['FeatureFlags', 'Forms', 'Files']) {
+            for (const name of ['Forms', 'Files']) {
                 const { unmount } = render(<ModuleAdapterBody name={name} side={null} />);
                 expect(screen.queryByRole('link')).toBeNull();
                 unmount();
             }
         } finally {
-            ['upload_files', 'manage_feature_flags', 'manage_forms'].forEach((c) => access.held.add(c));
+            ['upload_files', 'manage_forms'].forEach((c) => access.held.add(c));
         }
     });
 });

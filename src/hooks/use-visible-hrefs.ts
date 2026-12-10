@@ -31,6 +31,7 @@ export function useAllowedGroups(): NavGroup[] {
           const found = listed?.find((m) => m.name === name);
           return found ? moduleDisplayName(found) : name;
         },
+        listed,
       ),
     [user?.roles, access.known, access.can, modules, screens, listed],
   );

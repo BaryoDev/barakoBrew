@@ -59,7 +59,6 @@ The issue lists seven settings children; the source has nine (`connectors`, `del
 | `content/new` | conforms | A type picker with a `PageHeader`, no tables, no local colours. S1 and S2 still apply. |
 | `email-events` | needs change | The Complained chip is a local amber class (page.tsx:37), R15. The address is mono, the time is not (R4). |
 | `errors` | needs change | Warning chip is a local amber class (page.tsx:81), R15. Count is mono with `tabular-nums`, timestamp and tenant are not. Detail dialog is a preview, fine. |
-| `feature-flags` | needs change | Key is mono, but "scoped" is a plain `Badge` and the rollout percent is human text, not mono (R4). The row is `py-3` list rows, so also under R8. |
 | `ops/health` | conforms | Uses `StatusBadge` throughout and mono for node names (page.tsx:123). |
 | `pwa` | needs change | The installed chip is a local emerald class (page.tsx:151), R15. |
 | `queries` | conforms | Mono slug and counts with `tabular-nums`, `ConfirmDialog` only for confirming. Built after the design but follows R4 and R6. |

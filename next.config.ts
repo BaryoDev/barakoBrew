@@ -38,6 +38,11 @@ const securityHeaders = [
 const hstsHeader = { key: "Strict-Transport-Security", value: "max-age=31536000" };
 
 const nextConfig: NextConfig = {
+  // Feature flags are drawn from the screens the module declares. Temporary, since a core without
+  // screens has no page there, and a browser should not keep the old address pointing at nothing.
+  async redirects() {
+    return [{ source: "/feature-flags", destination: "/modules/FeatureFlags/flags", permanent: false }];
+  },
   async headers() {
     return [
       { source: "/:path*", headers: securityHeaders },

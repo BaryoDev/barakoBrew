@@ -21,6 +21,7 @@ vi.mock('next/link', () => ({
 const { api } = await import('@/lib/api');
 const { default: ModulesPage } = await import('@/app/(admin)/modules/page');
 const { ModuleScreen } = await import('./module-screen');
+import { widgetScreens } from '@/test/screens-fixture';
 
 const get = vi.mocked(api.get);
 
@@ -227,5 +228,49 @@ describe('module screen template', () => {
         });
         wrap(<ModuleScreen module={filesModule} />);
         expect(await screen.findByText('h.example')).toBeTruthy();
+    });
+});
+
+describe('screens on the module pages', () => {
+    const files = MODULES[0];
+
+    it('lists the module with no screen links when the API sends no screens', async () => {
+        get.mockResolvedValue({ data: { items: MODULES } });
+        wrap(<ModulesPage />);
+        const cards = await screen.findAllByTestId('module-card');
+        expect(cards.some((c) => within(c).queryByRole('link', { name: 'Open Files' }))).toBe(true);
+        expect(screen.queryByTestId('module-screens')).toBeNull();
+    });
+
+    it('lists the module and ignores screens that are not a list', async () => {
+        get.mockResolvedValue({ data: { items: [{ ...files, screens: 'oops' }] } });
+        wrap(<ModulesPage />);
+        const cards = await screen.findAllByTestId('module-card');
+        expect(cards.some((c) => within(c).queryByRole('link', { name: 'Open Files' }))).toBe(true);
+    });
+
+    it('links the module page to each screen it declares', async () => {
+        get.mockResolvedValue({ data: { module: 'Files', section: 's', entries: [] } });
+        wrap(<ModuleScreen module={{ ...files, consoleRoutePrefix: '/api/widgets', screens: widgetScreens }} />);
+        const card = await screen.findByTestId('module-screens');
+        expect(within(card).getAllByRole('link').map((a) => [a.textContent, a.getAttribute('href')])).toEqual([
+            ['Widgets', '/modules/Files/widgets'],
+            ['New widget', '/modules/Files/new-widget'],
+            ['Widget summary', '/modules/Files/summary'],
+        ]);
+    });
+
+    it('shows no Screens card when the module sends no consoleRoutePrefix', async () => {
+        get.mockResolvedValue({ data: { module: 'Files', section: 's', entries: [] } });
+        wrap(<ModuleScreen module={{ ...files, screens: widgetScreens }} />);
+        await screen.findByText('Configuration');
+        expect(screen.queryByTestId('module-screens')).toBeNull();
+    });
+
+    it('shows no Screens card on a module page when it declares none', async () => {
+        get.mockResolvedValue({ data: { module: 'Files', section: 's', entries: [] } });
+        wrap(<ModuleScreen module={{ ...files, screens: [] }} />);
+        await screen.findByText('Configuration');
+        expect(screen.queryByTestId('module-screens')).toBeNull();
     });
 });

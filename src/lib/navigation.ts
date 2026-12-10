@@ -14,7 +14,6 @@ import {
   IconFieldEdit,
   IconFilter,
   IconEye,
-  IconFlag,
   IconSun,
   IconPen,
   IconClock,
@@ -36,7 +35,10 @@ import {
   IconWebhook,
 } from '@/components/icons';
 import { SITE_TYPE } from '@/lib/site-settings';
-import { MODULE } from '@/types/modules';
+import { GLYPH } from '@/components/modules/module-tile';
+import { moduleGlyph } from '@/lib/module-catalog';
+import { drawableScreens, screenHref } from '@/lib/module-screens';
+import { MODULE, type ModuleSummary } from '@/types/modules';
 
 /**
  * Names a live number the rail may show beside an item. It is an identifier, not a value: the
@@ -154,35 +156,50 @@ export function withModules(groups: NavGroup[], enabled: readonly string[] | und
 }
 
 /**
- * Adds a rail item for each module screen a build registered, when its module runs. Both must hold:
- * a module that is present with no screen registered gets no item, and so does a registered screen
- * whose module is absent or unreported. The item goes in the group that holds `All modules`, just
- * before it, so a caller who cannot see that group is not offered one either. The item is titled
- * with `titleOf`, the name the module page heading uses, and carries the capability and roles of
- * the `All modules` item it sits beside.
+ * Adds a rail item for each module screen, when its module runs. Two kinds, both under the group that
+ * holds `All modules`, just before it, so a caller who cannot see that group is not offered one.
+ *
+ * A screen a build registered (`screens`, the names of modules) gets one item that opens the module
+ * page. A screen a module declares (`declared`, the module summaries `GET /api/modules` sent) gets
+ * one item for each screen the console can draw, titled as the descriptor titles it, with the module's glyph, in the module's
+ * order and then the descriptor's. The API sent only the screens the caller may see, so a module with
+ * none, or an API that sends no `screens`, adds nothing. Hiding is not access control: the routes
+ * behind a screen still check the caller.
+ *
+ * Both need the module to run: a registered or declared screen of a module that is absent or
+ * unreported gets no item. An item carries the capability and roles of the `All modules` item it
+ * sits beside, and a registered screen is titled with `titleOf`, the name the module page heading uses.
  */
 export function withModuleScreens(
   groups: NavGroup[],
   enabled: readonly string[] | undefined,
   screens: readonly string[],
   titleOf: (name: string) => string = (name) => name,
+  declared: readonly ModuleSummary[] = [],
 ): NavGroup[] {
   if (!enabled) return groups;
   const running = new Set(enabled);
   const names = screens.filter((name) => running.has(name));
-  if (names.length === 0) return groups;
+  const described = declared.filter((m) => running.has(m.name)).flatMap((m) => drawableScreens(m).map((s) => ({ module: m.name, screen: s, icon: GLYPH[moduleGlyph(m)] })));
+  if (names.length === 0 && described.length === 0) return groups;
   return groups.map((g) => {
     const at = g.items.findIndex((i) => i.href === '/modules');
     if (at < 0) return g;
     const { capability, roles } = g.items[at];
+    const carried = { ...(capability !== undefined && { capability }), ...(roles !== undefined && { roles }) };
     const added: NavItem[] = names.map((name) => ({
       title: titleOf(name),
       href: `/modules/${encodeURIComponent(name)}`,
       icon: IconCube,
       module: name,
-      ...(capability !== undefined && { capability }),
-      ...(roles !== undefined && { roles }),
+      ...carried,
     }));
+    const taken = new Set(added.map((i) => i.href));
+    for (const { module, screen, icon } of described) {
+      const href = screenHref(module, screen.slug);
+      if (taken.has(href)) continue;
+      added.push({ title: screen.title, href, icon, module, ...carried });
+    }
     return { ...g, items: [...g.items.slice(0, at), ...added, ...g.items.slice(at)] };
   });
 }
@@ -229,7 +246,6 @@ export const NAV_GROUPS: NavGroup[] = [
       { title: 'Pages', href: '/pages', icon: IconContent, module: MODULE.pages, capability: 'manage_content_types', roles: ['SuperAdmin', 'Admin'] },
       { title: 'Accounting', href: '/accounting', icon: IconCoins , module: MODULE.accounting, capability: 'view_ledger', roles: ['SuperAdmin', 'Admin', 'Accountant'] },
       { title: 'Email events', href: '/email-events', icon: IconEnvelope, metric: 'recentBounces', tone: 'warning', module: MODULE.emailEvents, capability: 'view_email_events', roles: ['SuperAdmin', 'Admin'] },
-      { title: 'Feature flags', href: '/feature-flags', icon: IconFlag , module: MODULE.featureFlags, capability: 'manage_feature_flags', roles: ['SuperAdmin', 'Admin'] },
       // upload_files, which BarakoCMS.Files seeds to Admin. The roles are the fallback for an API
       // that does not report capabilities, where a custom role granted it is not offered Files.
       { title: 'Files', href: '/files', icon: IconArchive, module: MODULE.files, capability: 'upload_files', roles: ['SuperAdmin', 'Admin'] },
@@ -361,7 +377,6 @@ const SEGMENT_TITLES: Record<string, string> = {
   errors: 'Errors',
   audit: 'Audit log',
   'email-events': 'Email events',
-  'feature-flags': 'Feature flags',
   files: 'Files',
   modules: 'All modules',
   pwa: 'PWA installs',
