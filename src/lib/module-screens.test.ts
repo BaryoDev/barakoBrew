@@ -83,16 +83,25 @@ describe('parseModuleScreens', () => {
         ['a field with no name', { fields: [{ type: 'string' }] }],
         ['a field name with a dot', { fields: [{ name: 'a.b', type: 'string', label: null }] }],
         ['a field with a numeric type', { fields: [{ name: 'a', type: 4, label: null }] }],
+        ['the same field twice in another case', { fields: [{ name: 'a', type: 'int' }, { name: 'A', type: 'int' }] }],
         ['the same field twice', { fields: [{ name: 'a', type: 'int' }, { name: 'a', type: 'int' }] }],
         ['an action with a bad method', { actions: [{ name: 'x', label: 'X', method: 'GET', path: '/api/widgets' }] }],
         ['an action off /api', { actions: [{ name: 'x', label: 'X', method: 'POST', path: 'https://evil.test/x' }] }],
         ['an action into the sign-in endpoints', { actions: [{ name: 'x', label: 'X', method: 'POST', path: '/api/auth/logout' }] }],
         ['an action path with dot segments', { actions: [{ name: 'x', label: 'X', method: 'POST', path: '/api/widgets/../x' }] }],
         ['an action with no label', { actions: [{ name: 'x', method: 'POST', path: '/api/widgets' }] }],
+        ['a placeholder that is not a field of the screen', { actions: [{ name: 'x', label: 'X', method: 'POST', path: '/api/widgets/{nope}' }] }],
+        ['an action name used twice', { actions: [{ name: 'x', label: 'X', method: 'POST', path: '/api/widgets' }, { name: 'x', label: 'Y', method: 'PUT', path: '/api/widgets' }] }],
+        ['an action name with capitals', { actions: [{ name: 'Retire', label: 'X', method: 'POST', path: '/api/widgets' }] }],
         ['an actions value that is not a list', { actions: 'retire' }],
     ])('drops a screen with %s', (_, change) => {
         const bad = { ...clone(widgetScreens[0]), ...change };
         expect(parseModuleScreens([bad, widgetScreens[2]]).map((s) => s.slug)).toEqual(['summary']);
+    });
+
+    it('keeps screens that name no path at all', () => {
+        const form = { ...clone(widgetScreens[1]), actions: [], contentType: 'Widget' };
+        expect(parseModuleScreens([form])).toHaveLength(1);
     });
 
     it('drops a list with no source and a form with nothing to save through', () => {
@@ -185,5 +194,59 @@ describe('paths and names', () => {
 
     it('builds the screen address with both parts encoded', () => {
         expect(screenHref('Email.Resend', 'a b')).toBe('/modules/Email.Resend/a%20b');
+    });
+});
+
+describe('the module route prefix', () => {
+    const action = (path: string) => ({ name: 'go', label: 'Go', method: 'POST', path });
+
+    it('keeps an action inside the prefix of the module', () => {
+        const input = clone(widgetScreens);
+        input[0].actions.push(action('/api/widgets/{code}/archive') as never);
+        const list = parseModuleScreens(input)[0];
+        expect(list.actions.map((a) => a.path)).toContain('/api/widgets/{code}/archive');
+    });
+
+    it('drops a screen whose action is on another module\'s prefix', () => {
+        const bad = { ...clone(widgetScreens[0]), slug: 'other', actions: [action('/api/gadgets/{code}')] };
+        expect(parseModuleScreens([widgetScreens[0], bad]).map((s) => s.slug)).toEqual(['widgets']);
+    });
+
+    it('drops a screen whose action is a core admin route', () => {
+        for (const path of ['/api/users/{code}', '/api/roles', '/api/tenants/{code}/erase', '/api/api-keys', '/api/contents']) {
+            const bad = { ...clone(widgetScreens[0]), slug: 'other', actions: [action(path)] };
+            expect(parseModuleScreens([widgetScreens[0], bad]).map((s) => s.slug), path).toEqual(['widgets']);
+        }
+    });
+
+    it('drops a screen whose route is on another prefix', () => {
+        const bad = { ...clone(widgetScreens[2]), route: '/api/gadgets/summary' };
+        expect(parseModuleScreens([widgetScreens[0], bad])).toHaveLength(1);
+    });
+
+    it('drops every screen of a module rooted on a route core owns', () => {
+        const users = widgetScreens.map((s) => ({
+            ...clone(s),
+            route: s.route ? s.route.replace('/api/widgets', '/api/users') : null,
+            actions: s.actions.map((a) => ({ ...a, path: a.path.replace('/api/widgets', '/api/users') })),
+        }));
+        expect(parseModuleScreens(users)).toEqual([]);
+    });
+
+    it('holds screens to the exact prefix when the caller knows it, as core does', () => {
+        const input = clone(widgetScreens);
+        expect(parseModuleScreens(input, '/api/widgets')).toHaveLength(3);
+        expect(parseModuleScreens(input, '/api/widgets/admin')).toEqual([]);
+        expect(parseModuleScreens(input, '/api/wid')).toEqual([]);
+        expect(parseModuleScreens(input, '/api/auth')).toEqual([]);
+    });
+
+    it('treats a prefix as a whole segment, so a longer name does not match', () => {
+        const bad = { ...clone(widgetScreens[0]), slug: 'other', route: '/api/widgets-old' };
+        expect(parseModuleScreens([widgetScreens[0], bad], '/api/widgets').map((s) => s.slug)).toEqual(['widgets']);
+    });
+
+    it('keeps the Feature Flags declaration, which is all under /api/feature-flags', () => {
+        expect(parseModuleScreens(featureFlagScreens)).toHaveLength(2);
     });
 });

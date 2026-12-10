@@ -1,5 +1,5 @@
 import type { ModuleSummary } from '@/types/modules';
-import { ID_PATTERN, ROUTE_PATTERN, cleanText } from '@/lib/module-cards';
+import { ID_PATTERN, ROUTE_PATTERN, cleanText, modulePrefix } from '@/lib/module-cards';
 
 /**
  * Screens a module declares for the console, from `screens` on `GET /api/modules`. The API sends
@@ -47,20 +47,60 @@ export interface ModuleScreen {
     actions: ScreenAction[];
 }
 
-export const MAX_SCREENS = 24;
-export const MAX_SCREEN_TITLE = 80;
+export const MAX_SCREENS = 12;
+export const MAX_SCREEN_TITLE = 60;
 export const MAX_SCREEN_FIELDS = 50;
 export const MAX_SCREEN_ACTIONS = 10;
 const MAX_LABEL = 60;
 
-const FIELD_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+const FIELD_NAME = /^[A-Za-z][A-Za-z0-9_]{0,59}$/;
 const FIELD_TYPE = /^[a-z][a-z0-9]{0,23}$/;
-const ACTION_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
 const CONTENT_TYPE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const AUTH_ROUTE = /^\/api\/auth(\/|$)/;
-const PLACEHOLDER = /\{([A-Za-z_][A-Za-z0-9_]{0,63})\}/g;
-const ACTION_PATH = /^\/api\/[A-Za-z0-9_-]+(\/([A-Za-z0-9_-]+|\{[A-Za-z_][A-Za-z0-9_]{0,63}\}))*$/;
+const PLACEHOLDER = /\{([A-Za-z][A-Za-z0-9_]{0,59})\}/g;
+const ACTION_PATH = /^\/api\/[A-Za-z0-9_-]+(\/([A-Za-z0-9_-]+|\{[A-Za-z][A-Za-z0-9_]{0,59}\}))*$/;
 const MAX_PATH = 200;
+
+/**
+ * The `/api/<name>` roots core itself serves. A module's screens never act on one: an action runs
+ * with the signed-in caller's session, so a descriptor pointing at users or roles would be the
+ * module driving the console against core.
+ */
+const CORE_ROOTS: ReadonlySet<string> = new Set(
+    [
+        'accounts', 'activity', 'api-keys', 'audit', 'auth', 'blocks', 'capabilities', 'changes',
+        'collection-syncs', 'collections', 'config', 'connector-deliveries', 'connectors',
+        'content-types', 'contents', 'email-templates', 'jobs', 'me', 'meta', 'modules', 'monitoring',
+        'numbering', 'overview', 'preview', 'public', 'queries', 'redirects', 'renderer', 'requests',
+        'roles', 'service-principals', 'settings', 'site', 'stations', 'tenant-settings', 'tenants',
+        'user-groups', 'users', 'viewer-tokens', 'webhook-deliveries', 'workflow-runs', 'workflows',
+    ].map((name) => `/api/${name}`),
+);
+
+/** Core's rule for a screen path: the module's route prefix itself, or something under it. */
+function within(path: string, prefix: string): boolean {
+    return path === prefix || path.startsWith(`${prefix}/`);
+}
+
+/**
+ * The prefix a module's screens are held to when the caller does not know it. `GET /api/modules`
+ * does not send `ConsoleRoutePrefix`, which core checks every route and action path against, so the
+ * console takes the module root (`/api/<name>`) of the first well formed path in the descriptor,
+ * the way a card's question route is held to the card's own. A root core owns is never taken.
+ */
+function anchorOf(value: unknown[]): string | null {
+    // '' when no screen names a path at all, so there is nothing to hold to a root.
+    for (const raw of value) {
+        if (!isRecord(raw)) continue;
+        const paths: unknown[] = [raw.route, ...(Array.isArray(raw.actions) ? raw.actions.map((a) => (isRecord(a) ? a.path : null)) : [])];
+        for (const path of paths) {
+            if (typeof path !== 'string' || path.length > MAX_PATH || !ACTION_PATH.test(path) || AUTH_ROUTE.test(path)) continue;
+            const root = modulePrefix(path);
+            return CORE_ROOTS.has(root) ? null : root;
+        }
+    }
+    return '';
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -86,15 +126,15 @@ function parseField(raw: unknown): ScreenField | null {
     return label ? { name, type, label } : null;
 }
 
-function parseAction(raw: unknown): ScreenAction | null {
+function parseAction(raw: unknown, prefix: string): ScreenAction | null {
     if (!isRecord(raw)) return null;
     const { name, method, path } = raw;
-    if (typeof name !== 'string' || !ACTION_NAME.test(name)) return null;
+    if (typeof name !== 'string' || !ID_PATTERN.test(name)) return null;
     const label = cleanText(raw.label, MAX_LABEL);
     if (!label) return null;
     if (typeof method !== 'string' || !METHODS.includes(method as ActionMethod)) return null;
     if (typeof path !== 'string' || path.length > MAX_PATH) return null;
-    if (!ACTION_PATH.test(path) || AUTH_ROUTE.test(path)) return null;
+    if (!ACTION_PATH.test(path) || AUTH_ROUTE.test(path) || !within(path, prefix)) return null;
     return { name, label, method: method as ActionMethod, path };
 }
 
@@ -110,7 +150,7 @@ function parseList<T>(raw: unknown, max: number, one: (item: unknown) => T | nul
     return out;
 }
 
-function parseScreen(raw: unknown, position: number): ModuleScreen | null {
+function parseScreen(raw: unknown, position: number, prefix: string): ModuleScreen | null {
     if (!isRecord(raw)) return null;
     const kind = SCREEN_KINDS.find((k) => k === raw.kind);
     if (!kind) return null;
@@ -124,7 +164,7 @@ function parseScreen(raw: unknown, position: number): ModuleScreen | null {
     let route: string | null = null;
     if (hasRoute) {
         if (typeof raw.route !== 'string' || raw.route.length > MAX_PATH) return null;
-        if (!ROUTE_PATTERN.test(raw.route) || AUTH_ROUTE.test(raw.route)) return null;
+        if (!ROUTE_PATTERN.test(raw.route) || AUTH_ROUTE.test(raw.route) || !within(raw.route, prefix)) return null;
         route = raw.route;
     }
     let contentType: string | null = null;
@@ -134,9 +174,13 @@ function parseScreen(raw: unknown, position: number): ModuleScreen | null {
     }
 
     const fields = parseList(raw.fields, MAX_SCREEN_FIELDS, parseField);
-    const actions = parseList(raw.actions, MAX_SCREEN_ACTIONS, parseAction);
+    const actions = parseList(raw.actions, MAX_SCREEN_ACTIONS, (a) => parseAction(a, prefix));
     if (fields === null || actions === null || fields.length === 0) return null;
-    if (new Set(fields.map((f) => f.name)).size !== fields.length) return null;
+    if (new Set(fields.map((f) => f.name.toLowerCase())).size !== fields.length) return null;
+    if (new Set(actions.map((a) => a.name)).size !== actions.length) return null;
+    // Core refuses a placeholder that is not a field of the screen, since a row could not fill it.
+    const names = new Set(fields.map((f) => f.name));
+    if (actions.some((a) => placeholdersOf(a.path).some((p) => !names.has(p)))) return null;
 
     if (kind === 'form') {
         if (contentType === null && actions.length === 0) return null;
@@ -151,13 +195,19 @@ function parseScreen(raw: unknown, position: number): ModuleScreen | null {
 /**
  * The screens in a module's `screens`, in the order the descriptor gives, or none when the value is
  * absent or is not a list. A core older than screens sends none, which is not an error.
+ *
+ * Every route and action path must be the module's `prefix` or under it, as core checks. Without
+ * one the module root of the descriptor's first path is used, and a screen that reaches elsewhere,
+ * or any screen of a module rooted on a path core owns, is dropped.
  */
-export function parseModuleScreens(value: unknown): ModuleScreen[] {
+export function parseModuleScreens(value: unknown, prefix?: string): ModuleScreen[] {
     if (!Array.isArray(value)) return [];
+    const root = prefix ?? anchorOf(value);
+    if (root === null || (root !== '' && (!ROUTE_PATTERN.test(root) || AUTH_ROUTE.test(root)))) return [];
     const seen = new Set<string>();
     const out: ModuleScreen[] = [];
     value.slice(0, MAX_SCREENS).forEach((raw, position) => {
-        const screen = parseScreen(raw, position);
+        const screen = parseScreen(raw, position, root);
         if (!screen || seen.has(screen.slug)) return;
         seen.add(screen.slug);
         out.push(screen);
