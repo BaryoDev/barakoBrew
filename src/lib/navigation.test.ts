@@ -586,6 +586,11 @@ describe('the rail from the screens a module declares', () => {
         expect(withScreens([moduleWith('FeatureFlags', 'oops')])).toEqual(base());
     });
 
+    it('adds nothing for a module that sends no consoleRoutePrefix', () => {
+        expect(withScreens([moduleWith('FeatureFlags', featureFlagScreens, null)])).toEqual(base());
+        expect(withScreens([moduleWith('FeatureFlags', featureFlagScreens, '/api/other')])).toEqual(base());
+    });
+
     it('adds no entry for a screen the caller was not sent', () => {
         // The API sends a caller only the screens they may see, so the form is missing here.
         const hidden = withScreens([moduleWith('FeatureFlags', [featureFlagScreens[0]])]);

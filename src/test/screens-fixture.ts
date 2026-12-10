@@ -100,13 +100,17 @@ export const widgetScreens = [
     },
 ];
 
-export function moduleWith(name: string, screens?: unknown): ModuleSummary {
+/** What each fixture module's `consoleRoutePrefix` is on the wire. */
+export const prefixes: Record<string, string> = { FeatureFlags: '/api/feature-flags' };
+
+export function moduleWith(name: string, screens?: unknown, consoleRoutePrefix: string | null = prefixes[name] ?? '/api/widgets'): ModuleSummary {
     return {
         name,
         contractVersion: 1,
         enabled: true,
         schemaState: 'ready',
         schemaChanges: [],
+        consoleRoutePrefix,
         ...(screens === undefined ? {} : { screens }),
     };
 }

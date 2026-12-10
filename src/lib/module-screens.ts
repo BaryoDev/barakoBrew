@@ -1,5 +1,5 @@
 import type { ModuleSummary } from '@/types/modules';
-import { ID_PATTERN, ROUTE_PATTERN, cleanText, modulePrefix } from '@/lib/module-cards';
+import { ID_PATTERN, ROUTE_PATTERN, cleanText } from '@/lib/module-cards';
 
 /**
  * Screens a module declares for the console, from `screens` on `GET /api/modules`. The API sends
@@ -56,50 +56,14 @@ const MAX_LABEL = 60;
 const FIELD_NAME = /^[A-Za-z][A-Za-z0-9_]{0,59}$/;
 const FIELD_TYPE = /^[a-z][a-z0-9]{0,23}$/;
 const CONTENT_TYPE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
-const AUTH_ROUTE = /^\/api\/auth(\/|$)/;
+const AUTH_ROUTE = /^\/api\/auth(\/|$)/i;
 const PLACEHOLDER = /\{([A-Za-z][A-Za-z0-9_]{0,59})\}/g;
 const ACTION_PATH = /^\/api\/[A-Za-z0-9_-]+(\/([A-Za-z0-9_-]+|\{[A-Za-z][A-Za-z0-9_]{0,59}\}))*$/;
 const MAX_PATH = 200;
 
-/**
- * The `/api/<name>` roots core itself serves. A module's screens never act on one: an action runs
- * with the signed-in caller's session, so a descriptor pointing at users or roles would be the
- * module driving the console against core.
- */
-const CORE_ROOTS: ReadonlySet<string> = new Set(
-    [
-        'accounts', 'activity', 'api-keys', 'audit', 'auth', 'blocks', 'capabilities', 'changes',
-        'collection-syncs', 'collections', 'config', 'connector-deliveries', 'connectors',
-        'content-types', 'contents', 'email-templates', 'jobs', 'me', 'meta', 'modules', 'monitoring',
-        'numbering', 'overview', 'preview', 'public', 'queries', 'redirects', 'renderer', 'requests',
-        'roles', 'service-principals', 'settings', 'site', 'stations', 'tenant-settings', 'tenants',
-        'user-groups', 'users', 'viewer-tokens', 'webhook-deliveries', 'workflow-runs', 'workflows',
-    ].map((name) => `/api/${name}`),
-);
-
 /** Core's rule for a screen path: the module's route prefix itself, or something under it. */
 function within(path: string, prefix: string): boolean {
     return path === prefix || path.startsWith(`${prefix}/`);
-}
-
-/**
- * The prefix a module's screens are held to when the caller does not know it. `GET /api/modules`
- * does not send `ConsoleRoutePrefix`, which core checks every route and action path against, so the
- * console takes the module root (`/api/<name>`) of the first well formed path in the descriptor,
- * the way a card's question route is held to the card's own. A root core owns is never taken.
- */
-function anchorOf(value: unknown[]): string | null {
-    // '' when no screen names a path at all, so there is nothing to hold to a root.
-    for (const raw of value) {
-        if (!isRecord(raw)) continue;
-        const paths: unknown[] = [raw.route, ...(Array.isArray(raw.actions) ? raw.actions.map((a) => (isRecord(a) ? a.path : null)) : [])];
-        for (const path of paths) {
-            if (typeof path !== 'string' || path.length > MAX_PATH || !ACTION_PATH.test(path) || AUTH_ROUTE.test(path)) continue;
-            const root = modulePrefix(path);
-            return CORE_ROOTS.has(root) ? null : root;
-        }
-    }
-    return '';
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -192,18 +156,22 @@ function parseScreen(raw: unknown, position: number, prefix: string): ModuleScre
     return { kind, slug: raw.slug, title, order, route, contentType, fields, actions };
 }
 
+/** The module's `consoleRoutePrefix` when it is a usable path under /api, else null. */
+export function validPrefix(prefix: unknown): string | null {
+    if (typeof prefix !== 'string' || prefix.length > MAX_PATH) return null;
+    return ROUTE_PATTERN.test(prefix) && !AUTH_ROUTE.test(prefix) ? prefix : null;
+}
+
 /**
  * The screens in a module's `screens`, in the order the descriptor gives, or none when the value is
  * absent or is not a list. A core older than screens sends none, which is not an error.
  *
- * Every route and action path must be the module's `prefix` or under it, as core checks. Without
- * one the module root of the descriptor's first path is used, and a screen that reaches elsewhere,
- * or any screen of a module rooted on a path core owns, is dropped.
+ * Every route and action path must be the module's `consoleRoutePrefix` or under it, as core checks.
+ * A module that sends no usable prefix has no screens here: the console is no looser than the server.
  */
-export function parseModuleScreens(value: unknown, prefix?: string): ModuleScreen[] {
-    if (!Array.isArray(value)) return [];
-    const root = prefix ?? anchorOf(value);
-    if (root === null || (root !== '' && (!ROUTE_PATTERN.test(root) || AUTH_ROUTE.test(root)))) return [];
+export function parseModuleScreens(value: unknown, prefix: unknown): ModuleScreen[] {
+    const root = validPrefix(prefix);
+    if (!Array.isArray(value) || root === null) return [];
     const seen = new Set<string>();
     const out: ModuleScreen[] = [];
     value.slice(0, MAX_SCREENS).forEach((raw, position) => {
@@ -218,11 +186,11 @@ export function parseModuleScreens(value: unknown, prefix?: string): ModuleScree
 const parsed = new WeakMap<object, ModuleScreen[]>();
 
 /** The screens of a module summary, parsed once for as long as the summary is held. */
-export function moduleScreens(module: Pick<ModuleSummary, 'screens'>): ModuleScreen[] {
+export function moduleScreens(module: Pick<ModuleSummary, 'screens' | 'consoleRoutePrefix'>): ModuleScreen[] {
     const key = module as object;
     let screens = parsed.get(key);
     if (!screens) {
-        screens = parseModuleScreens(module.screens);
+        screens = parseModuleScreens(module.screens, module.consoleRoutePrefix);
         parsed.set(key, screens);
     }
     return screens;
@@ -250,23 +218,47 @@ export function placeholdersOf(path: string): string[] {
 
 /**
  * The path with each `{x}` filled from `values.x`, URL-encoded, or null when one has no usable
- * value. A value is never allowed to carry a slash into the path.
+ * value. A value is never allowed to carry a slash into the path, and `.` and `..` are refused too:
+ * encoding leaves them alone and a browser would resolve them as dot segments.
  */
 export function fillPath(path: string, values: Record<string, unknown>): string | null {
     let missing = false;
     const filled = path.replace(PLACEHOLDER, (_, name: string) => {
         const v = values[name];
-        if ((typeof v !== 'string' && typeof v !== 'number') || String(v) === '') {
+        const text = typeof v === 'string' || typeof v === 'number' ? String(v) : '';
+        if (text === '' || text === '.' || text === '..') {
             missing = true;
             return '';
         }
-        return encodeURIComponent(String(v));
+        return encodeURIComponent(text);
     });
     return missing ? null : filled;
 }
 
+const FILLED_PATH = /^\/api\/[A-Za-z0-9_%.~!*'()-]+(\/[A-Za-z0-9_%.~!*'()-]+)*$/;
+
+/**
+ * The path to call: filled from the row, then held to the same rules as the template. The result must
+ * survive URL normalisation unchanged (a dot segment would not), stay a plain path under /api, avoid
+ * /api/auth, and sit inside the module's prefix. Null when any of that fails, and the action is not
+ * offered or called.
+ */
+export function resolvePath(path: string, values: Record<string, unknown>, prefix: unknown): string | null {
+    const root = validPrefix(prefix);
+    const filled = fillPath(path, values);
+    if (root === null || filled === null || filled.length > MAX_PATH * 2) return null;
+    let normal: string;
+    try {
+        normal = new URL(filled, 'http://x').pathname;
+    } catch {
+        return null;
+    }
+    if (normal !== filled || !FILLED_PATH.test(normal) || AUTH_ROUTE.test(normal) || !within(normal, root)) return null;
+    return filled;
+}
+
 /** The module's screens that the rail and the screen route offer. */
-export function drawableScreens(module: Pick<ModuleSummary, 'screens'>): ModuleScreen[] {
+export function drawableScreens(module: Pick<ModuleSummary, 'screens' | 'consoleRoutePrefix'>): ModuleScreen[] {
     return moduleScreens(module).filter(isDrawable);
 }
 

@@ -229,7 +229,7 @@ function boundedInt(value: unknown, min: number, max: number, fallback: number):
 }
 
 /** The first two path segments, such as `/api/foo`: the module prefix of a route. */
-export function modulePrefix(route: string): string {
+function modulePrefix(route: string): string {
   return route.split('/').slice(0, 3).join('/');
 }
 

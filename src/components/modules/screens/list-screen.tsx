@@ -3,7 +3,7 @@
 import { useMemo } from 'react';
 import { apiErrorMessage, isForbidden } from '@/lib/api';
 import { moduleDisplayName } from '@/lib/module-catalog';
-import { fillPath, type ModuleScreen, type ScreenAction } from '@/lib/module-screens';
+import { resolvePath, type ModuleScreen, type ScreenAction } from '@/lib/module-screens';
 import type { ModuleSummary } from '@/types/modules';
 import {
     ModuleBody,
@@ -65,7 +65,7 @@ export function ListScreen({ module, screen }: { module: ModuleSummary; screen: 
     );
 
     const run = (action: ScreenAction, row: Row) => async () => {
-        await callAction(action, row);
+        await callAction(module, action, row);
         await refresh();
     };
 
@@ -86,7 +86,7 @@ export function ListScreen({ module, screen }: { module: ModuleSummary; screen: 
         const on = switchField ? raw[switchField.name] === true : undefined;
         const actions: RowAction[] = [];
         for (const a of screen.actions) {
-            if (fillPath(a.path, raw) === null) continue;
+            if (resolvePath(a.path, raw, module.consoleRoutePrefix) === null) continue;
             if (a === toggle && switchField) {
                 actions.push({ kind: 'toggle', label: on ? 'Turn off' : 'Turn on' });
             } else if (a.method === 'DELETE') {
@@ -124,7 +124,7 @@ export function ListScreen({ module, screen }: { module: ModuleSummary; screen: 
     const callFor = (row: ModuleRow) => {
         const values = byId.get(row.id) ?? {};
         for (const a of screen.actions) {
-            const url = fillPath(a.path, values);
+            const url = resolvePath(a.path, values, module.consoleRoutePrefix);
             if (url !== null) return `${a.method} ${url}`;
         }
         return `GET ${screen.route}`;

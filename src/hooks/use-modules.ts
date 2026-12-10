@@ -28,7 +28,7 @@ const STALE_MS = 5 * 60 * 1000;
 /** The whole list in one page. The endpoint caps a page at 100 and nothing runs that many. */
 const PAGE_SIZE = 100;
 
-const OPTIONAL_TEXT = ['category', 'packageId', 'packageVersion', 'description', 'glyph'] as const;
+const OPTIONAL_TEXT = ['category', 'packageId', 'packageVersion', 'description', 'glyph', 'consoleRoutePrefix'] as const;
 
 function isSummary(value: unknown): value is ModuleSummary {
     const m = value as ModuleSummary | null;

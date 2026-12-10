@@ -35,6 +35,11 @@ export interface ModuleSummary {
      * read with `parseModuleScreens`, never trusted as typed: a core older than screens sends none.
      */
     screens?: unknown;
+    /**
+     * The path every route and action of the module's screens sits under (`consoleRoutePrefix` on the
+     * wire). Null when the module declares none. A module without one has no screens here.
+     */
+    consoleRoutePrefix?: string | null;
 }
 
 /** What the module screen's Configuration card reads, from `GET /api/modules/{name}/configuration`. */

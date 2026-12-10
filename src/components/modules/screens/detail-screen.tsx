@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { apiErrorMessage, isForbidden } from '@/lib/api';
-import { fillPath, type ModuleScreen, type ScreenAction } from '@/lib/module-screens';
+import { resolvePath, type ModuleScreen, type ScreenAction } from '@/lib/module-screens';
 import { cn } from '@/lib/utils';
 import type { ModuleSummary } from '@/types/modules';
 import {
@@ -32,7 +32,7 @@ export function DetailScreen({ module, screen }: { module: ModuleSummary; screen
 
     async function run(action: ScreenAction, row: Row) {
         try {
-            await callAction(action, row);
+            await callAction(module, action, row);
             toast.success(`${action.label} done`);
             await refresh();
         } catch (error) {
@@ -52,7 +52,7 @@ export function DetailScreen({ module, screen }: { module: ModuleSummary; screen
     }
     if (!record) return <p className="text-muted-foreground text-sm">The API sent nothing this console can show here.</p>;
 
-    const actions = screen.actions.filter((a) => fillPath(a.path, record) !== null);
+    const actions = screen.actions.filter((a) => resolvePath(a.path, record, module.consoleRoutePrefix) !== null);
 
     return (
         <Card className="max-w-2xl" data-testid="module-detail">
@@ -92,7 +92,7 @@ export function DetailScreen({ module, screen }: { module: ModuleSummary; screen
                     open={confirming !== null}
                     onOpenChange={(open) => !open && setConfirming(null)}
                     title={confirming ? `${confirming.label}?` : ''}
-                    description={confirming ? `This sends DELETE ${fillPath(confirming.path, record) ?? confirming.path}. It cannot be undone.` : ''}
+                    description={confirming ? `This sends DELETE ${resolvePath(confirming.path, record, module.consoleRoutePrefix) ?? confirming.path}. It cannot be undone.` : ''}
                     confirmLabel={confirming?.label ?? 'Confirm'}
                     destructive
                     onConfirm={() => confirming && void run(confirming, record)}

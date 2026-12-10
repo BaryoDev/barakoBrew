@@ -2,7 +2,8 @@
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
-import { fillPath, type ModuleScreen, type ScreenAction, type ScreenField } from '@/lib/module-screens';
+import { resolvePath, type ModuleScreen, type ScreenAction, type ScreenField } from '@/lib/module-screens';
+import type { ModuleSummary } from '@/types/modules';
 import { useCurrentTenant } from '@/hooks/use-tenants';
 
 export const SCREEN_KEY = 'module-screen';
@@ -36,10 +37,13 @@ export function useScreenData(moduleName: string, screen: ModuleScreen) {
     });
 }
 
-/** Calls an action's route, with `values` as the body for a method that has one. */
-export async function callAction(action: ScreenAction, row: Row, body?: unknown): Promise<unknown> {
-    const url = fillPath(action.path, row);
-    if (url === null) throw new Error(`${action.label} needs ${action.path}`);
+/**
+ * Calls an action's route, with `body` for a method that has one. The path is filled from `row` and
+ * checked again against the module's prefix, and a call that fails the check is not made.
+ */
+export async function callAction(module: Pick<ModuleSummary, 'consoleRoutePrefix'>, action: ScreenAction, row: Row, body?: unknown): Promise<unknown> {
+    const url = resolvePath(action.path, row, module.consoleRoutePrefix);
+    if (url === null) throw new Error(`${action.label} cannot be called for this row`);
     const { data } = await api.request<unknown>({
         method: action.method,
         url,
