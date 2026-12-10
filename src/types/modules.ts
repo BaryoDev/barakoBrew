@@ -30,6 +30,11 @@ export interface ModuleSummary {
      * trusted as typed: an older API sends none.
      */
     cards?: unknown;
+    /**
+     * Screens the module declares for the console, only those the caller may see. Optional, and
+     * read with `parseModuleScreens`, never trusted as typed: a core older than screens sends none.
+     */
+    screens?: unknown;
 }
 
 /** What the module screen's Configuration card reads, from `GET /api/modules/{name}/configuration`. */
