@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { DynamicForm } from './dynamic-form';
-import { readStrings } from './string-list-field';
+import { readStrings, withPendingDrafts } from './string-list-field';
 import type { FieldDefinition } from '@/types/schema';
 
 const field = (over: Partial<FieldDefinition> = {}): FieldDefinition => ({
@@ -84,6 +84,46 @@ describe('the string list editor', () => {
     it('starts empty when the value is not a list', () => {
         render(<Harness initial={'oops'} />);
         expect(screen.queryAllByRole('listitem')).toHaveLength(0);
+    });
+});
+
+describe('text typed and not yet added', () => {
+    it('is added when the box loses focus', async () => {
+        const seen = vi.fn();
+        render(
+            <>
+                <Harness initial={['a']} onValues={seen} />
+                <button type="button">elsewhere</button>
+            </>,
+        );
+        await userEvent.type(screen.getByLabelText('Add to Tenant slugs'), 'b');
+        expect(seen).not.toHaveBeenCalled();
+        await userEvent.click(screen.getByRole('button', { name: 'elsewhere' }));
+        expect(seen).toHaveBeenLastCalledWith({ tenantSlugs: ['a', 'b'] });
+        expect(screen.getByLabelText('Add to Tenant slugs')).toHaveValue('');
+    });
+
+    it('is not added twice when it is already in the list', async () => {
+        const seen = vi.fn();
+        render(
+            <>
+                <Harness initial={['a']} onValues={seen} />
+                <button type="button">elsewhere</button>
+            </>,
+        );
+        await userEvent.type(screen.getByLabelText('Add to Tenant slugs'), 'a');
+        await userEvent.click(screen.getByRole('button', { name: 'elsewhere' }));
+        expect(seen).not.toHaveBeenCalled();
+    });
+
+    it('is folded into the values a form saves, once and trimmed', () => {
+        const drafts = new Map([['tenantSlugs', '  north '], ['userEmails', '   '], ['other', 'x']]);
+        expect(withPendingDrafts({ tenantSlugs: ['a'], userEmails: ['u'] }, drafts)).toEqual({
+            tenantSlugs: ['a', 'north'],
+            userEmails: ['u'],
+            other: ['x'],
+        });
+        expect(withPendingDrafts({ tenantSlugs: ['north'] }, new Map([['tenantSlugs', 'north']]))).toEqual({ tenantSlugs: ['north'] });
     });
 });
 

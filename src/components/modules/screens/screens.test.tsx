@@ -19,7 +19,7 @@ const { parseModuleScreens } = await import('@/lib/module-screens');
 
 function draw(moduleName: string, descriptor: unknown, slug: string): ReactElement {
     const summary = moduleWith(moduleName, descriptor);
-    const found = parseModuleScreens(descriptor).find((s) => s.slug === slug);
+    const found = parseModuleScreens(descriptor, summary.consoleRoutePrefix).find((s) => s.slug === slug);
     if (!found) throw new Error(`no screen ${slug}`);
     return <ScreenView module={summary} screen={found} />;
 }
@@ -291,6 +291,7 @@ describe('Feature Flags drawn from its declared screens', () => {
     });
 
     it('saves a flag to the admin route with its lists as lists', async () => {
+        calls.get.mockResolvedValue({ data: flags });
         calls.request.mockResolvedValue({ data: {} });
         show(draw('FeatureFlags', featureFlagScreens, 'flag'));
         await userEvent.type(screen.getByLabelText('Key'), 'new-flag');
@@ -303,5 +304,75 @@ describe('Feature Flags drawn from its declared screens', () => {
             url: '/api/feature-flags/admin',
             data: { key: 'new-flag', enabled: true, tenantSlugs: ['north'], userEmails: [] },
         });
+    });
+
+    it('refuses a key that is already listed, so saving cannot wipe that flag', async () => {
+        calls.get.mockResolvedValue({ data: flags });
+        show(draw('FeatureFlags', featureFlagScreens, 'flag'));
+        await userEvent.type(screen.getByLabelText('Key'), '  BETA ');
+        await userEvent.click(screen.getByRole('button', { name: 'Save flag' }));
+        expect(await screen.findByRole('alert')).toHaveTextContent('"BETA" already exists in Feature flags');
+        expect(calls.request).not.toHaveBeenCalled();
+        expect(screen.getByLabelText('Key')).toHaveValue('  BETA ');
+    });
+
+    it('compares keys trimmed and lower-cased', async () => {
+        calls.get.mockResolvedValue({ data: flags });
+        show(draw('FeatureFlags', featureFlagScreens, 'flag'));
+        await userEvent.type(screen.getByLabelText('Key'), 'A/B C');
+        await userEvent.click(screen.getByRole('button', { name: 'Save flag' }));
+        expect(await screen.findByRole('alert')).toHaveTextContent('already exists');
+        expect(calls.request).not.toHaveBeenCalled();
+    });
+
+    it('does not post when the list cannot be read to check the key', async () => {
+        calls.get.mockRejectedValue(refusal(403));
+        show(draw('FeatureFlags', featureFlagScreens, 'flag'));
+        await userEvent.type(screen.getByLabelText('Key'), 'fresh');
+        await userEvent.click(screen.getByRole('button', { name: 'Save flag' }));
+        expect(await screen.findByRole('alert')).toHaveTextContent('Could not check whether "fresh" already exists');
+        expect(calls.request).not.toHaveBeenCalled();
+    });
+
+    it('keeps the text typed in a list box when the form is saved with Enter in another field', async () => {
+        calls.get.mockResolvedValue({ data: flags });
+        calls.request.mockResolvedValue({ data: {} });
+        show(draw('FeatureFlags', featureFlagScreens, 'flag'));
+        await userEvent.type(screen.getByLabelText('Add to Tenant slugs'), 'north');
+        await userEvent.type(screen.getByLabelText('Key'), 'fresh{Enter}');
+        await waitFor(() => expect(calls.request).toHaveBeenCalledTimes(1));
+        expect(calls.request.mock.calls[0][0].data).toMatchObject({ key: 'fresh', tenantSlugs: ['north'] });
+    });
+
+    it('keeps the text typed in a list box when Save is pressed', async () => {
+        calls.get.mockResolvedValue({ data: flags });
+        calls.request.mockResolvedValue({ data: {} });
+        show(draw('FeatureFlags', featureFlagScreens, 'flag'));
+        await userEvent.type(screen.getByLabelText('Key'), 'fresh');
+        await userEvent.type(screen.getByLabelText('Add to User emails'), 'a@example.com');
+        await userEvent.click(screen.getByRole('button', { name: 'Save flag' }));
+        await waitFor(() => expect(calls.request).toHaveBeenCalledTimes(1));
+        expect(calls.request.mock.calls[0][0].data).toMatchObject({ userEmails: ['a@example.com'] });
+    });
+});
+
+describe('a row whose value would leave the module', () => {
+    it('is not offered the action, and the toggle is not called', async () => {
+        calls.get.mockResolvedValue({ data: [{ ...widgets[0], code: '..' }, widgets[1]] });
+        show(draw('Widgets', widgetScreens, 'widgets'));
+        const rows = await screen.findAllByTestId('module-row');
+        await userEvent.click(rows[0]);
+        expect(await screen.findByText('GET /api/widgets')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Retire' })).toBeNull();
+    });
+
+    it('is not called from a form either', async () => {
+        const descriptor = JSON.parse(JSON.stringify(widgetScreens));
+        descriptor[1].actions[0].path = '/api/widgets/{code}';
+        show(draw('Widgets', descriptor, 'new-widget'));
+        await userEvent.type(screen.getByLabelText('Code'), '..');
+        await userEvent.click(screen.getByRole('button', { name: 'Create widget' }));
+        expect(await screen.findByRole('alert')).toHaveTextContent('Code cannot be "." or "..".');
+        expect(calls.request).not.toHaveBeenCalled();
     });
 });

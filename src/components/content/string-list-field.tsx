@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type ReactNode } from 'react';
+import { createContext, useContext, useState, type MutableRefObject, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { IconPlus, IconTimes } from '@/components/icons';
@@ -13,9 +13,27 @@ export function readStrings(value: unknown): string[] {
 }
 
 /**
+ * Where a string list reports the text typed and not yet added, by field name. A form that provides
+ * one can fold those into its values when it saves, so a value typed and never added is not lost.
+ */
+export const PendingDraftsContext = createContext<MutableRefObject<Map<string, string>> | null>(null);
+
+/** `values` with each pending draft added to its list, trimmed and once. A list that has it is left alone. */
+export function withPendingDrafts(values: Record<string, unknown>, drafts: ReadonlyMap<string, string>): Record<string, unknown> {
+    const out = { ...values };
+    for (const [name, draft] of drafts) {
+        const text = draft.trim();
+        if (!text) continue;
+        const items = readStrings(out[name]);
+        if (!items.includes(text)) out[name] = [...items, text];
+    }
+    return out;
+}
+
+/**
  * A list of text values, one row each, instead of the JSON box an `array` field gets. For fields
  * whose items are plain strings, such as the tenant slugs and user emails of a flag. A value is added
- * with Enter or the Add button, trimmed, and kept once.
+ * with Enter, the Add button or by leaving the box, trimmed, and kept once.
  */
 export function StringListField({
     field,
@@ -32,13 +50,20 @@ export function StringListField({
 }) {
     const items = readStrings(value);
     const [draft, setDraft] = useState('');
+    const pending = useContext(PendingDraftsContext);
     const name = field.displayName || field.name;
+
+    function type(text: string) {
+        setDraft(text);
+        pending?.current.set(field.name, text);
+    }
 
     function add() {
         const next = draft.trim();
         if (!next) return;
         if (!items.includes(next)) onChange([...items, next]);
         setDraft('');
+        pending?.current.delete(field.name);
     }
 
     return (
@@ -69,7 +94,8 @@ export function StringListField({
                     id={field.name}
                     aria-label={`Add to ${name}`}
                     value={draft}
-                    onChange={(e) => setDraft(e.target.value)}
+                    onChange={(e) => type(e.target.value)}
+                    onBlur={add}
                     onKeyDown={(e) => {
                         if (e.key !== 'Enter') return;
                         // Enter adds a value; it must not submit the form around it.
