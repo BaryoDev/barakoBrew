@@ -6,9 +6,11 @@ import {
     entriesHref,
     singletonHref,
     visibleGroups,
+    withModuleScreens,
     withModules,
     withSingletons,
 } from './navigation';
+import { featureFlagScreens, moduleWith, widgetScreens } from '@/test/screens-fixture';
 import { MODULE } from '@/types/modules';
 import { SUPER_ADMIN_ROLE_ID } from 'barako-content-form';
 import { accessFrom } from './access';
@@ -473,7 +475,7 @@ describe('the rail after the prototype match', () => {
         ['/site', A], ['/site/theme', A], ['/site/recipes', A],
         ['/tenants', A], ['/users', ['SuperAdmin']], ['/roles', ['SuperAdmin']], ['/user-groups', A],
         ['/api-keys', A], ['/modules', A], ['/accounting', [...A, 'Accountant']], ['/analytics', A],
-        ['/email-events', A], ['/feature-flags', A], ['/files', A], ['/pwa', A],
+        ['/email-events', A], ['/files', A], ['/pwa', A],
         ['/audit', A], ['/errors', A], ['/ops/health', undefined], ['/settings/email', ['SuperAdmin']],
         ['/settings/storage', A], ['/settings/security', A], ['/settings/devices', [...A, 'User']],
         ['/settings/portability', A], ['/settings/import', A], ['/settings/connectors', A],
@@ -527,5 +529,91 @@ describe('the Activity item', () => {
         expect(activity?.href).toBe('/activity');
         expect(activity?.capability).toBe('view_audit_log');
         expect(breadcrumbsFor('/activity').map((c) => c.title)).toEqual(['Activity']);
+    });
+});
+
+describe('the rail from the screens a module declares', () => {
+    const running = ['FeatureFlags', 'Widgets'];
+    const base = () => withModules(visibleGroups(NAV_GROUPS, ['SuperAdmin']), running);
+    const itemsOf = (groups: ReturnType<typeof base>) => groups.flatMap((g) => g.items);
+    const hrefs = (groups: ReturnType<typeof base>) => itemsOf(groups).map((i) => i.href);
+    const withScreens = (declared: ReturnType<typeof moduleWith>[], enabled: readonly string[] | undefined = running) =>
+        withModuleScreens(base(), enabled, [], undefined, declared);
+
+    it('adds an item for each screen the console can draw, in the Modules group', () => {
+        const groups = withScreens([moduleWith('FeatureFlags', featureFlagScreens)]);
+        const modules = groups.find((g) => g.label === 'Modules');
+        const added = modules?.items.filter((i) => i.href.startsWith('/modules/FeatureFlags/'));
+        expect(added?.map((i) => [i.title, i.href])).toEqual([
+            ['Feature flags', '/modules/FeatureFlags/flags'],
+            ['Create or edit a flag', '/modules/FeatureFlags/flag'],
+        ]);
+        expect(groups.filter((g) => g !== modules).flatMap((g) => g.items.map((i) => i.href))).not.toContain(
+            '/modules/FeatureFlags/flags',
+        );
+    });
+
+    it('puts them just before All modules', () => {
+        const order = hrefs(withScreens([moduleWith('FeatureFlags', featureFlagScreens)]));
+        expect(order.indexOf('/modules/FeatureFlags/flag')).toBe(order.indexOf('/modules') - 1);
+    });
+
+    it('orders a module\'s items by the descriptor order, and modules by the list', () => {
+        const flipped = JSON.parse(JSON.stringify(widgetScreens));
+        flipped[0].order = 2;
+        flipped[2].order = 0;
+        const order = hrefs(
+            withScreens([moduleWith('FeatureFlags', featureFlagScreens), moduleWith('Widgets', flipped)]),
+        ).filter((h) => h.startsWith('/modules/') && h !== '/modules');
+        expect(order).toEqual([
+            '/modules/FeatureFlags/flags',
+            '/modules/FeatureFlags/flag',
+            '/modules/Widgets/summary',
+            '/modules/Widgets/new-widget',
+            '/modules/Widgets/widgets',
+        ]);
+    });
+
+    it('uses the module glyph for the icon', () => {
+        const item = itemsOf(withScreens([moduleWith('FeatureFlags', featureFlagScreens)])).find(
+            (i) => i.href === '/modules/FeatureFlags/flags',
+        );
+        expect(item?.icon).toBeDefined();
+    });
+
+    it('adds nothing for a module with no screens, or an API that sends none', () => {
+        expect(withScreens([moduleWith('FeatureFlags'), moduleWith('Widgets', [])])).toEqual(base());
+        expect(withScreens([moduleWith('FeatureFlags', 'oops')])).toEqual(base());
+    });
+
+    it('adds no entry for a screen the caller was not sent', () => {
+        // The API sends a caller only the screens they may see, so the form is missing here.
+        const hidden = withScreens([moduleWith('FeatureFlags', [featureFlagScreens[0]])]);
+        const out = hrefs(hidden);
+        expect(out).toContain('/modules/FeatureFlags/flags');
+        expect(out).not.toContain('/modules/FeatureFlags/flag');
+    });
+
+    it('adds nothing for a module that is not running, or before the module list answers', () => {
+        const declared = [moduleWith('FeatureFlags', featureFlagScreens)];
+        expect(hrefs(withScreens(declared, ['Widgets']))).not.toContain('/modules/FeatureFlags/flags');
+        expect(withModuleScreens(base(), undefined, [], undefined, declared)).toEqual(base());
+    });
+
+    it('skips a screen of a kind the console does not know', () => {
+        const later = [{ ...JSON.parse(JSON.stringify(widgetScreens[0])), kind: 'timeline', slug: 'later' }, widgetScreens[0]];
+        const out = hrefs(withScreens([moduleWith('Widgets', later)]));
+        expect(out).toContain('/modules/Widgets/widgets');
+        expect(out).not.toContain('/modules/Widgets/later');
+    });
+
+    it('offers nothing to a caller who cannot see All modules', () => {
+        const groups = withModules(visibleGroups(NAV_GROUPS, ['User']), running);
+        const out = withModuleScreens(groups, running, [], undefined, [moduleWith('FeatureFlags', featureFlagScreens)]);
+        expect(hrefs(out)).not.toContain('/modules/FeatureFlags/flags');
+    });
+
+    it('no longer has a fixed Feature flags item', () => {
+        expect(NAV_GROUPS.flatMap((g) => g.items).some((i) => i.href === '/feature-flags')).toBe(false);
     });
 });
