@@ -1,10 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 
 type Row = { x: string; y: number };
 
-const rows: Record<string, Row[]> = {
+const baseRows: Record<string, Row[]> = {
   device: [{ x: 'mobile', y: 9 }, { x: 'smart-fridge', y: 1 }],
   browser: [{ x: 'chrome', y: 7 }, { x: 'netscape-navigator', y: 1 }],
   os: [{ x: 'Windows 10', y: 5 }],
@@ -13,16 +13,22 @@ const rows: Record<string, Row[]> = {
   country: [{ x: 'US', y: 3 }, { x: 'PH', y: 1 }],
 };
 
+let rows: Record<string, Row[]> = baseRows;
+
 const stat = (value: number, previous = 0) => ({ value, previous });
 
 let summary: unknown;
 let series: {
   unit: string;
+  from?: string;
+  to?: string;
   pageviews: Row[];
   sessions: Row[];
   previous?: { from: string; to: string; pageviews: Row[]; sessions: Row[] };
 };
 let seriesRanges: string[] = [];
+let seriesFailed = false;
+const refetch = vi.fn();
 
 vi.mock('@/hooks/use-analytics', () => ({
   useAnalyticsWebsites: () => ({
@@ -33,7 +39,9 @@ vi.mock('@/hooks/use-analytics', () => ({
   useAnalyticsSummary: () => ({ isLoading: false, data: summary }),
   useAnalyticsSeries: (_id: string, range: string) => {
     seriesRanges.push(range);
-    return { isLoading: false, data: series };
+    return seriesFailed
+      ? { isLoading: false, isError: true, error: new Error('Network Error'), data: undefined, refetch }
+      : { isLoading: false, isError: false, error: null, data: series, refetch };
   },
   useAnalyticsMetric: (_id: string, type: string) => ({ isLoading: false, data: rows[type] }),
   useSiteStatus: () => ({ isLoading: false, data: { installed: true } }),
@@ -44,10 +52,14 @@ vi.mock('@/components/analytics/add-website-dialog', () => ({
 
 const { default: AnalyticsPage } = await import('./page');
 
-const day = (n: number) => `2026-12-0${n}`;
+// The service sends a day bucket as a UTC datetime, not a bare date.
+const day = (n: number) => `2026-12-0${n}T00:00:00Z`;
+const prevDay = (n: number) => `2026-11-${n}T00:00:00Z`;
 
 beforeEach(() => {
   seriesRanges = [];
+  seriesFailed = false;
+  rows = baseRows;
   summary = {
     visitors: stat(120, 100),
     pageviews: stat(300, 400),
@@ -57,12 +69,14 @@ beforeEach(() => {
   };
   series = {
     unit: 'day',
+    from: '2026-12-01T10:00:00Z',
+    to: '2026-12-03T10:00:00Z',
     pageviews: [{ x: day(1), y: 3 }, { x: day(2), y: 5 }, { x: day(3), y: 8 }],
     sessions: [],
     previous: {
-      from: '2026-11-28',
-      to: '2026-11-30',
-      pageviews: [{ x: '2026-11-28', y: 2 }, { x: '2026-11-29', y: 9 }],
+      from: '2026-11-29T10:00:00Z',
+      to: '2026-12-01T10:00:00Z',
+      pageviews: [{ x: prevDay(29), y: 2 }, { x: prevDay(30), y: 9 }],
       sessions: [],
     },
   };
@@ -161,14 +175,14 @@ describe('the analytics page', () => {
     expect(heights[1]).toBeGreaterThan(heights[0]);
   });
 
-  it('puts the previous period beside each bar that has one, and none beside a bar that has not', () => {
+  it('puts the previous period beside each bar, and a quiet previous bucket reads as 0', () => {
     render(React.createElement(AnalyticsPage));
     const slots = screen.getAllByTestId('bar-slot');
     expect(slots).toHaveLength(3);
     expect(within(slots[0]).getByTestId('previous-bar')).toHaveAttribute('data-value', '2');
     expect(within(slots[1]).getByTestId('previous-bar')).toHaveAttribute('data-value', '9');
-    expect(within(slots[2]).queryByTestId('previous-bar')).toBeNull();
-    expect(screen.getAllByTestId('previous-bar')).toHaveLength(2);
+    expect(within(slots[2]).getByTestId('previous-bar')).toHaveAttribute('data-value', '0');
+    expect(screen.getAllByTestId('previous-bar')).toHaveLength(3);
     expect(screen.getByTestId('previous-key')).toHaveTextContent('Previous period');
   });
 
@@ -204,7 +218,7 @@ describe('the analytics page', () => {
     const body = within(table).getAllByRole('row').slice(1);
     expect(body).toHaveLength(3);
     const cells = body.map((r) => within(r).getAllByRole('cell').map((c) => c.textContent));
-    expect(cells).toEqual([['3', '2'], ['5', '9'], ['8', 'No data']]);
+    expect(cells).toEqual([['3', '2'], ['5', '9'], ['8', '0']]);
     expect(within(table).getByRole('columnheader', { name: 'Previous period' })).toBeInTheDocument();
   });
 
@@ -212,6 +226,83 @@ describe('the analytics page', () => {
     series = { unit: 'day', pageviews: [], sessions: [] };
     render(React.createElement(AnalyticsPage));
     expect(screen.getByText('No visits in this period yet.')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.queryByTestId('bar-chart')).toBeNull();
+  });
+
+  it('says the chart could not load, not that there are no visits, when the series request fails', () => {
+    seriesFailed = true;
+    render(React.createElement(AnalyticsPage));
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't load the chart");
+    expect(screen.queryByText('No visits in this period yet.')).toBeNull();
+    expect(screen.queryByTestId('bar-chart')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('says on each breakdown card what its percentages are of, using the number it asks the API for', () => {
+    render(React.createElement(AnalyticsPage));
+    for (const title of ['Top pages', 'Referrers', 'Countries', 'Devices', 'Operating systems', 'Browsers']) {
+      expect(within(card(title)).getByText('Share of the top 8')).toBeInTheDocument();
+    }
+    expect(screen.queryByText(/share of the rows listed/i)).toBeNull();
+  });
+
+  it('shows a row with traffic that rounds to 0 as <1%, not 0%', () => {
+    rows = { ...baseRows, country: [{ x: 'US', y: 1000 }, { x: 'PH', y: 1 }] };
+    render(React.createElement(AnalyticsPage));
+    const shares = within(card('Countries')).getAllByTestId('metric-share').map((s) => s.textContent);
+    expect(shares).toEqual(['100%', '<1%']);
+  });
+
+  it('shows 0% for a row with no traffic', () => {
+    rows = { ...baseRows, country: [{ x: 'US', y: 5 }, { x: 'PH', y: 0 }] };
+    render(React.createElement(AnalyticsPage));
+    expect(within(card('Countries')).getAllByTestId('metric-share').map((s) => s.textContent)).toEqual(['100%', '0%']);
+  });
+
+  it('draws no change, and no Infinity, for a stat whose previous period was 0', () => {
+    summary = { ...(summary as object), visitors: stat(50, 0), pageviews: stat(80, 0) };
+    render(React.createElement(AnalyticsPage));
+    expect(screen.queryByText(/vs previous/)).toBeNull();
+    expect(screen.queryByText(/Infinity|NaN/)).toBeNull();
+  });
+
+  it('draws no direction for a change that rounds to 0, including exactly 0.5% down', () => {
+    summary = { ...(summary as object), visitors: stat(1002, 1000), pageviews: stat(995, 1000) };
+    render(React.createElement(AnalyticsPage));
+    expect(screen.queryByText(/vs previous/)).toBeNull();
+    expect(screen.queryByText(/▼ 0%|▲ 0%/)).toBeNull();
+  });
+
+  it('shows the all-zero summary as zeros', () => {
+    summary = undefined;
+    render(React.createElement(AnalyticsPage));
+    const read = Array.from(screen.getByTestId('stats').querySelectorAll('[data-slot="card"] p')).map((p) => p.textContent);
+    expect(read).toEqual(['0', '0', '0%', '0s']);
+  });
+
+  describe('west of UTC', () => {
+    const was = process.env.TZ;
+    beforeEach(() => {
+      process.env.TZ = 'America/Los_Angeles';
+    });
+    afterEach(() => {
+      if (was === undefined) delete process.env.TZ;
+      else process.env.TZ = was;
+    });
+
+    it('labels a day bucket sent as a UTC datetime with that UTC day', () => {
+      // Without the pin this midnight is Dec 2 in Los Angeles. If it is not, the test proves nothing.
+      expect(new Date(day(3)).getDate()).toBe(2);
+      render(React.createElement(AnalyticsPage));
+      const labels = within(screen.getByTestId('bar-table'))
+        .getAllByRole('rowheader')
+        .map((h) => h.textContent);
+      const utc = (n: number) =>
+        new Date(day(n)).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+      expect(labels).toEqual([utc(1), utc(2), utc(3)]);
+      expect(new Set(labels).size).toBe(3);
+    });
   });
 });

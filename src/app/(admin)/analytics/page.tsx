@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { PageHeader } from '@/components/patterns/page-header';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   Select,
@@ -14,10 +14,12 @@ import {
 import { Button } from '@/components/ui/button';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { AddWebsiteDialog } from '@/components/analytics/add-website-dialog';
-import { BarChart, type BarPoint } from '@/components/analytics/bar-chart';
+import { BarChart } from '@/components/analytics/bar-chart';
+import { ErrorState } from '@/components/patterns/error-state';
 import { MetricMark } from '@/components/analytics/marks';
 import { IconAnalytics, IconRefresh } from '@/components/icons';
 import { sharesOf } from '@/lib/analytics-shares';
+import { pageviewSlots } from '@/lib/analytics-series';
 import {
   useAnalyticsWebsites,
   useAnalyticsSummary,
@@ -26,7 +28,6 @@ import {
   useSiteStatus,
   type AnalyticsRange,
   type MetricType,
-  type SeriesPoint,
   type StatValue,
 } from '@/hooks/use-analytics';
 
@@ -38,6 +39,9 @@ const RANGES: Array<{ value: AnalyticsRange; label: string }> = [
 ];
 
 const nf = new Intl.NumberFormat();
+
+/** How many rows each breakdown card asks for. Its percentages are shares of these rows. */
+const METRIC_LIMIT = 8;
 
 function formatDuration(seconds: number): string {
   if (!seconds || seconds < 1) return '0s';
@@ -139,8 +143,7 @@ export default function AnalyticsPage() {
 
           {current && (
             <p className="text-muted-foreground mt-6 text-xs">
-              Showing {current.name} ({current.domain}). A percentage is that row&apos;s share of the rows listed
-              in its card.
+              Showing {current.name} ({current.domain}).
             </p>
           )}
         </>
@@ -152,8 +155,10 @@ export default function AnalyticsPage() {
 function delta(s?: StatValue): { pct: number; up: boolean } | null {
   if (!s || !s.previous) return null;
   const pct = ((s.value - s.previous) / s.previous) * 100;
-  if (!isFinite(pct) || Math.abs(pct) < 0.5) return null;
-  return { pct: Math.round(pct), up: pct >= 0 };
+  const rounded = Math.round(pct);
+  // A change that rounds to 0 shows no direction. Math.round(-0.5) is -0, which would print "▼ 0%".
+  if (!isFinite(pct) || rounded === 0) return null;
+  return { pct: rounded, up: pct >= 0 };
 }
 
 function StatCard({ label, value, s }: { label: string; value: string; s?: StatValue }) {
@@ -201,34 +206,8 @@ function Summary({ websiteId, range }: { websiteId?: string; range: AnalyticsRan
   );
 }
 
-/** A bucket's time as a short label. Unparseable input is shown as the API sent it. */
-function bucketLabel(x: string, unit?: string): string {
-  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(x);
-  const d = new Date(x);
-  if (Number.isNaN(d.getTime())) return x;
-  const hourly = unit === 'hour' || unit === 'minute';
-  return d.toLocaleString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    ...(hourly ? { hour: 'numeric', minute: unit === 'minute' ? '2-digit' : undefined } : {}),
-    ...(dateOnly ? { timeZone: 'UTC' } : {}),
-  });
-}
-
-/** One bar for each point, with the point at the same place in the window before it, when sent. */
-function barPoints(current: SeriesPoint[], previous: SeriesPoint[] | undefined, unit?: string): BarPoint[] {
-  return current.map((p, i) => {
-    const before = previous?.[i];
-    return {
-      label: bucketLabel(p.x, unit),
-      value: p.y,
-      ...(before ? { previous: before.y, previousLabel: bucketLabel(before.x, unit) } : {}),
-    };
-  });
-}
-
 function Trend({ websiteId, range }: { websiteId?: string; range: AnalyticsRange }) {
-  const { data, isLoading } = useAnalyticsSeries(websiteId, range, { comparePrevious: true });
+  const { data, isLoading, isError, error, refetch } = useAnalyticsSeries(websiteId, range, { comparePrevious: true });
   return (
     <Card className="mt-3 gap-3 py-5">
       <CardHeader>
@@ -237,17 +216,21 @@ function Trend({ websiteId, range }: { websiteId?: string; range: AnalyticsRange
       <CardContent>
         {isLoading ? (
           <Skeleton className="h-40 w-full" />
+        ) : isError ? (
+          <ErrorState entity="the chart" error={error} onRetry={() => refetch()} className="py-8" />
         ) : data && data.pageviews.length > 0 ? (
-          <BarChart
-            points={barPoints(data.pageviews, data.previous?.pageviews, data.unit)}
-            noun="pageviews"
-          />
+          <BarChart points={pageviewSlots(data)} noun="pageviews" />
         ) : (
           <p className="text-muted-foreground text-sm">No visits in this period yet.</p>
         )}
       </CardContent>
     </Card>
   );
+}
+
+/** A share that rounds to 0 for a row that has traffic reads "<1%", not "0%". Display only. */
+function shareText(share: number, count: number): string {
+  return share === 0 && count > 0 ? '<1%' : `${share}%`;
 }
 
 function MetricCard({
@@ -267,12 +250,13 @@ function MetricCard({
   country?: boolean;
   empty?: string;
 }) {
-  const { data, isLoading } = useAnalyticsMetric(websiteId, type, range, 8);
+  const { data, isLoading } = useAnalyticsMetric(websiteId, type, range, METRIC_LIMIT);
   const shares = sharesOf(data?.map((r) => r.y) ?? []);
   return (
     <Card className="gap-3 py-[18px]">
       <CardHeader>
         <CardTitle className="text-sm font-semibold">{title}</CardTitle>
+        <CardDescription className="text-xs">Share of the top {METRIC_LIMIT}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-1">
         {isLoading ? (
@@ -300,7 +284,7 @@ function MetricCard({
                 <span className="relative z-10 flex shrink-0 items-baseline gap-2 font-mono text-xs tabular-nums">
                   <span data-testid="metric-count">{nf.format(row.y)}</span>
                   <span data-testid="metric-share" className="text-muted-foreground w-9 text-right">
-                    {shares[i]}%
+                    {shareText(shares[i], row.y)}
                   </span>
                 </span>
               </div>
