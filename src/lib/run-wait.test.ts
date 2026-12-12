@@ -194,6 +194,8 @@ describe('characters that hide or reorder text', () => {
     ['word joiner', '\u2060'],
     ['invisible plus', '\u2064'],
     ['tag letter', '\u{e0041}'],
+    ['zero width joiner, which emoji sequences also use', '\u200d'],
+    ['interlinear annotation anchor', '\ufff9'],
   ])('turns the %s into a space', (_name, char) => {
     expect(waitText(`ab${char}cd`)).toBe('ab cd');
   });

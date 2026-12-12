@@ -385,7 +385,7 @@ export default function WorkflowRunsPage() {
       toast.error(`That run changed, so it can no longer be ${target.kind === 'cancel' ? 'cancelled' : 'abandoned'}.`);
       return;
     }
-    if (target.kind === 'cancel') await onCancel(target.id, target.waiting);
+    if (target.kind === 'cancel') await onCancel(target.id, current?.status === 'Parked');
     else await onAbandon(target.id);
   }
 
@@ -583,7 +583,7 @@ export default function WorkflowRunsPage() {
           title={`${shown.kind === 'cancel' ? 'Cancel' : 'Abandon'} this ${shown.name} run?`}
           description={
             shown.kind === 'cancel'
-              ? shown.waiting
+              ? (run.data?.id === shown.id ? run.data.status === 'Parked' : shown.waiting)
                 ? 'The wait ends and nothing after it runs. A cancelled run cannot be retried.'
                 : 'Actions that have not started will not run. One already out finishes and its outcome is kept. A cancelled run cannot be retried.'
               : 'Nothing in it runs again. What already went out is undone by the compensation each action declares, and an action that declares none is reported as not undone.'

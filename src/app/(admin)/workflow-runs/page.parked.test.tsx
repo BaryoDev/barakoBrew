@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   cancelledParkedRun,
@@ -64,6 +64,8 @@ function httpError(status: number, message: string) {
   });
 }
 
+let client: QueryClient;
+
 function renderRuns(runs: Record<string, unknown>[], extra: Record<string, unknown> = {}) {
   vi.mocked(api.get).mockImplementation((async (url: string) => {
     if (url === '/api/workflow-runs') {
@@ -84,8 +86,9 @@ function renderRuns(runs: Record<string, unknown>[], extra: Record<string, unkno
   }) as typeof api.get);
   vi.mocked(api.post).mockResolvedValue({ data: {} });
 
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <QueryClientProvider client={client}>
       <WorkflowRunsPage />
     </QueryClientProvider>,
   );
@@ -257,6 +260,28 @@ describe('a run that waits', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel run' }));
 
     expect(await screen.findByRole('alertdialog')).toHaveTextContent('One already out finishes and its outcome is kept.');
+  });
+
+  it('reads the run again when the dialog is open, so a run that turns Waiting meanwhile gets the wait text and toast', async () => {
+    const running = parkedRun({ status: 'Running', wait: null, actions: [parkedAction(1, 'Running'), parkedAction(2, 'Pending')] });
+    await openParked(running);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel run' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent('One already out finishes and its outcome is kept.');
+
+    const parked = parkedRun();
+    vi.mocked(api.get).mockImplementation((async (url: string) =>
+      url === '/api/workflow-runs'
+        ? { data: { items: [parked], page: 1, pageSize: 25, totalItems: 1, totalPages: 1, hasNextPage: false, hasPreviousPage: false } }
+        : { data: parked }) as typeof api.get);
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ['workflow-runs'] });
+      await client.refetchQueries({ queryKey: ['workflow-run'] });
+    });
+
+    await waitFor(() => expect(screen.getByRole('alertdialog')).toHaveTextContent('The wait ends and nothing after it runs.'));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Yes, cancel the run' }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Run cancelled. The wait is over.'));
   });
 
   it('shows core\'s own refusal when the wait ended a moment ago, and reads the run again', async () => {

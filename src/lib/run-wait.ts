@@ -13,9 +13,12 @@ export interface WaitFact {
   prose?: boolean;
 }
 
-// Control characters, and the characters that reorder or hide text, which a third party's wait text
-// could use to make a line read as something else.
-const UNSAFE = /[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩﻿]+/g;
+// Control characters and format characters (Unicode Cc and Cf): the soft hyphen, the Arabic letter
+// mark, zero width and direction marks and overrides, word joiner and invisible operators, the byte
+// order mark, the tag characters. A third party's wait text could use them to hide or reorder text.
+// The cost: a zero width joiner or non-joiner, which emoji sequences and some scripts (Persian,
+// Indic) need, also becomes a space.
+const UNSAFE = /[\p{Cc}\p{Cf}\u{e0000}-\u{e007f}]+/gu;
 
 /**
  * Text from core or a module as one line of plain text: unsafe characters become a space, runs of
