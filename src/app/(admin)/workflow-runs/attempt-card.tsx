@@ -8,7 +8,8 @@ import { IconRefresh } from '@/components/icons';
 import { cn } from '@/lib/utils';
 import { exactTime, momentLabel } from '@/lib/relative-time';
 import { extraActionLabel } from '@/lib/workflow-parameters';
-import { waitFacts } from '@/lib/run-wait';
+import { waitFacts, waitIsOpen } from '@/lib/run-wait';
+import { useNow } from '@/hooks/use-now';
 import {
   FAILURE_KINDS,
   attemptLabel,
@@ -80,6 +81,7 @@ function RetryButton({
  * the same one: the server works out for its audit entry whether the failure was permanent.
  */
 export function AttemptCard({ attempt, onRetry, retrying, canRetry = true }: AttemptCardProps) {
+  const now = useNow(waitIsOpen(attempt.wait, attempt.status));
   const facts: { label: string; value: string; title?: string; prose?: boolean }[] = [
     { label: 'Attempts', value: String(attempt.attempts) },
     { label: 'Took', value: formatDuration(attempt.durationMs) },
@@ -101,7 +103,7 @@ export function AttemptCard({ attempt, onRetry, retrying, canRetry = true }: Att
     facts.push({ label: 'Skipped because', value: `action ${attempt.haltedBy} failed` });
   }
 
-  facts.push(...waitFacts(attempt.wait));
+  facts.push(...waitFacts(attempt.wait, attempt.status, new Date(now)));
 
   if (attempt.compensation) facts.push({ label: 'Undo', value: undoText(attempt.compensation) });
   const outputs = Object.keys(attempt.outputs ?? {});

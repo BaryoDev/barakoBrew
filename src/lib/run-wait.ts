@@ -52,15 +52,34 @@ function untilWords(ms: number): string {
 const ENDED_BY: Record<string, string> = { ConditionMet: 'Condition met', TimedOut: 'Timed out' };
 
 /**
+ * The statuses of the thing holding a wait while it can still be waiting: an action that is Parked,
+ * or a run that has not finished (it reads Running or Pending while a later action is parked).
+ * Core never stores that a cancel ended the wait: a cancelled action keeps a wait with no
+ * `resumedBy`, so the status of the holder has to say the wait is over.
+ */
+const HOLDS_OPEN = new Set(['Parked', 'Running', 'Pending']);
+
+/**
+ * Whether a wait is still open: its holder is not finished, and core has not said how or when it
+ * ended. Anything else is history, and must not say "in 3h" or "deadline passed".
+ */
+export function waitIsOpen(wait: RunWait | null | undefined, status: string): boolean {
+  if (!wait || typeof wait !== 'object') return false;
+  return HOLDS_OPEN.has(status) && !wait.resumedBy && !validDate(wait.resumedAt);
+}
+
+/**
  * The facts to show for a wait, in order: what it waits for, its kind, what it expects, until when,
  * since when and, once it ended, how and when and any answer. A member that is missing, null or not a
  * date adds no fact, so there is never an "Invalid Date" or an empty row.
  *
- * A deadline already behind the clock on a wait that has not ended says "deadline passed": the runner
- * has not claimed the run yet. That is not a failure and the words do not say so. `now` is a
- * parameter so a test does not depend on the clock.
+ * `status` is the status of the run or action that holds the wait. While the wait is open (see
+ * `waitIsOpen`) the deadline reads "Until", with how far off it is, or "deadline passed" once it is
+ * behind the clock: the runner has not claimed the run yet, which is not a failure and the words do
+ * not say so. Once it is not open, for any reason, the facts are history: "Deadline" and "Parked
+ * at", with no word about the clock. `now` is a parameter so a test does not depend on the clock.
  */
-export function waitFacts(wait: RunWait | null | undefined, now: Date = new Date()): WaitFact[] {
+export function waitFacts(wait: RunWait | null | undefined, status: string, now: Date = new Date()): WaitFact[] {
   if (!wait || typeof wait !== 'object') return [];
 
   const facts: WaitFact[] = [];
@@ -73,20 +92,29 @@ export function waitFacts(wait: RunWait | null | undefined, now: Date = new Date
   const expect = waitText(wait.expect);
   if (expect) facts.push({ label: 'Expects', value: expect });
 
-  const ended = !!wait.resumedBy || !!validDate(wait.resumedAt);
+  const open = waitIsOpen(wait, status);
   const deadline = validDate(wait.deadline);
   if (deadline) {
     const left = deadline.getTime() - now.getTime();
     const moment = momentLabel(wait.deadline as string, now);
-    const note = ended ? '' : left > 0 ? `, ${untilWords(left)}` : ', deadline passed';
-    facts.push({ label: 'Until', value: `${moment}${note}`, title: exactTime(wait.deadline as string) });
+    const note = !open ? '' : left > 0 ? `, ${untilWords(left)}` : ', deadline passed';
+    facts.push({ label: open ? 'Until' : 'Deadline', value: `${moment}${note}`, title: exactTime(wait.deadline as string) });
   }
 
   const parked = validDate(wait.parkedAt);
-  if (parked) facts.push({ label: 'Waiting since', value: momentLabel(wait.parkedAt as string, now), title: exactTime(wait.parkedAt as string) });
+  if (parked) {
+    facts.push({
+      label: open ? 'Waiting since' : 'Parked at',
+      value: momentLabel(wait.parkedAt as string, now),
+      title: exactTime(wait.parkedAt as string),
+    });
+  }
 
   const by = waitText(wait.resumedBy);
-  if (by) facts.push({ label: 'How it ended', value: ENDED_BY[by] ?? by, prose: by in ENDED_BY });
+  if (by) {
+    const known = Object.hasOwn(ENDED_BY, by);
+    facts.push({ label: 'How it ended', value: known ? ENDED_BY[by] : by, prose: known });
+  }
 
   const resumed = validDate(wait.resumedAt);
   if (resumed) facts.push({ label: 'Ended at', value: momentLabel(wait.resumedAt as string, now), title: exactTime(wait.resumedAt as string) });
