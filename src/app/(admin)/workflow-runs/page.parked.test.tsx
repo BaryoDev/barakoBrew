@@ -115,13 +115,13 @@ describe('the Waiting chip', () => {
     renderRuns([parkedRun()], { statusCounts: countsWith({ Parked: 2, Running: 1, Failed: 4 }) });
     await screen.findByRole('button', { name: /Approve the claim/ });
 
-    expect(within(chips()).getByRole('button', { name: 'Waiting, 2 runs' })).toBeInTheDocument();
-    // The count is in the name already, so it is out of the visible text axe compares with it.
-    expect(within(chips()).getByTestId('count-Parked')).toHaveAttribute('aria-hidden', 'true');
+    // The visible text is the start of the name, word and count apart, or axe flags the chip.
+    expect(within(chips()).getByRole('button', { name: 'Waiting, 2 runs' }).textContent).toBe('Waiting 2');
+    expect(within(chips()).getByTestId('count-Parked')).not.toHaveAttribute('aria-hidden');
     expect(within(chips()).getByTestId('count-Parked')).toHaveTextContent('2');
     // Every status already sums all of them, Parked included.
     expect(within(chips()).getByTestId('count-all')).toHaveTextContent('7');
-    expect(within(chips()).getAllByRole('button').map((b) => b.textContent?.replace(/\d+$/, ''))).toEqual([
+    expect(within(chips()).getAllByRole('button').map((b) => b.textContent?.replace(/ \d+$/, ''))).toEqual([
       'Every status', 'Running', 'Waiting', 'Failed', 'Partly failed', 'Succeeded', 'Cancelled',
     ]);
   });

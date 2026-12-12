@@ -165,14 +165,11 @@ function StatusChips({
             )}
           >
             {chip.label}
+            {/* The space makes the text "Waiting 1", two words the name "Waiting, 1 run" contains in order
+                (axe label-content-name-mismatch reads "Waiting1" as one word). The flex row collapses it. */}
+            {chip.count !== null && ' '}
             {chip.count !== null && (
-              <span
-                // The name already carries the count (aria-label), and the visible text of the button
-                // is then the word alone, which the name contains (axe label-content-name-mismatch).
-                aria-hidden
-                className="font-mono text-[11.5px] tabular-nums opacity-80"
-                data-testid={`count-${chip.status}`}
-              >
+              <span className="font-mono text-[11.5px] tabular-nums opacity-80" data-testid={`count-${chip.status}`}>
                 {chip.count}
               </span>
             )}
