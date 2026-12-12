@@ -128,7 +128,7 @@ describe('the facts of a wait', () => {
 
 describe('wait text', () => {
   it('turns control characters, line breaks and direction overrides into single spaces', () => {
-    expect(waitText('a\u0000b\nc‮d\t\te')).toBe('a b c d e');
+    expect(waitText('a\u0000b\nc\u202ed\t\te')).toBe('a b c d e');
   });
 
   it('is null for nothing, blank text or a value that is not text', () => {
