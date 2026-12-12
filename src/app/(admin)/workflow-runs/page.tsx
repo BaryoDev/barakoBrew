@@ -43,7 +43,8 @@ import {
 } from '@/hooks/use-workflow-runs';
 import { AttemptCard } from './attempt-card';
 import { RunNote } from './run-note';
-import { waitFacts } from '@/lib/run-wait';
+import { waitFacts, waitIsOpen } from '@/lib/run-wait';
+import { useNow } from '@/hooks/use-now';
 
 // The canvas draws Cancel run and Abandon as a neutral outline with red text and a red border on hover.
 const DANGER_OUTLINE = 'text-destructive hover:text-destructive hover:border-destructive';
@@ -61,13 +62,14 @@ function momentTitle(value: string | null | undefined): string | undefined {
 }
 
 function RunFacts({ run }: { run: WorkflowRun }) {
+  const now = useNow(waitIsOpen(run.wait, run.status));
   const facts: { label: string; value: string; title?: string; prose?: boolean }[] = [
     { label: 'Trigger', value: triggerLabel(run.triggerEvent) },
     { label: 'Content type', value: run.contentType },
     // The canvas reads "{title} · {id}". With no title sent, the bare id as before.
     { label: 'Content', value: run.contentTitle?.trim() ? `${run.contentTitle.trim()} · ${run.contentId}` : run.contentId },
     { label: 'Started', value: formatMoment(run.createdAt) || 'n/a', title: momentTitle(run.createdAt) },
-    ...waitFacts(run.wait),
+    ...waitFacts(run.wait, run.status, new Date(now)),
   ];
 
   const completed = formatMoment(run.completedAt);
@@ -133,7 +135,9 @@ function StatusChips({
   const total = counts ? Object.values(counts).reduce((sum, n) => sum + n, 0) : null;
   const chips: { status: string; label: string; count: number | null }[] = [
     { status: ANY_STATUS, label: 'Every status', count: total },
-    ...STATUS_SEGMENTS.filter((segment) => !segment.needsCount || (counts && segment.status in counts)).map((segment) => ({
+    // Kept while it is the chosen one, so it does not unmount (and drop keyboard focus) while its
+    // first read is still loading and there are no counts to show.
+    ...STATUS_SEGMENTS.filter((segment) => !segment.needsCount || segment.status === value || (counts && segment.status in counts)).map((segment) => ({
       status: segment.status,
       label: segment.label,
       count: counts ? segment.counts.reduce((sum, key) => sum + (counts[key] ?? 0), 0) : null,
@@ -381,14 +385,14 @@ export default function WorkflowRunsPage() {
       toast.error(`That run changed, so it can no longer be ${target.kind === 'cancel' ? 'cancelled' : 'abandoned'}.`);
       return;
     }
-    if (target.kind === 'cancel') await onCancel(target.id);
+    if (target.kind === 'cancel') await onCancel(target.id, target.waiting);
     else await onAbandon(target.id);
   }
 
-  async function onCancel(runId: string) {
+  async function onCancel(runId: string, waiting: boolean) {
     try {
       await cancel.mutateAsync(runId);
-      toast.success('Run cancelled. An action already out finishes and is recorded.');
+      toast.success(waiting ? 'Run cancelled. The wait is over.' : 'Run cancelled. An action already out finishes and is recorded.');
     } catch (error) {
       // 409 when the run finished first, or the runner wrote it at the same moment.
       toast.error(apiErrorMessage(error, 'The run could not be cancelled.'));

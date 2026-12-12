@@ -1,7 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { countsWith, countsWithoutParked, parkedAction, parkedRun, waitBody } from '@/test/parked-run-fixture';
+import {
+  cancelledParkedRun,
+  countsWith,
+  countsWithoutParked,
+  parkedAction,
+  parkedRun,
+  runningRunWithParkedStep,
+  waitBody,
+} from '@/test/parked-run-fixture';
 
 /**
  * The runs screen for a run that waits (Parked on the wire, Waiting on screen). Kept apart from
@@ -148,6 +156,25 @@ describe('the Waiting chip', () => {
     expect(within(chips()).getByRole('button', { name: /^Every status/ })).toHaveAttribute('aria-pressed', 'false');
   });
 
+  it('keeps the chip, and the focus on it, while the first read for Waiting has not landed', async () => {
+    renderRuns([parkedRun()], { statusCounts: countsWith({ Parked: 1 }) });
+    await screen.findByRole('button', { name: /Approve the claim/ });
+    // The read for status=Parked never lands in this test: a list read that carries a status filter waits.
+    const answer = vi.mocked(api.get).getMockImplementation()!;
+    vi.mocked(api.get).mockImplementation(((url: string, config?: { params?: Record<string, unknown> }) =>
+      config?.params?.status === 'Parked' ? new Promise(() => {}) : answer(url, config)) as typeof api.get);
+
+    const waiting = within(chips()).getByRole('button', { name: /^Waiting/ });
+    waiting.focus();
+    fireEvent.click(waiting);
+
+    await waitFor(() => expect(askedParams().some((params) => params?.status === 'Parked')).toBe(true));
+    const after = within(chips()).getByRole('button', { name: /^Waiting/ });
+    expect(after).toBe(waiting);
+    expect(after).toHaveFocus();
+    expect(after).toHaveAttribute('aria-pressed', 'true');
+  });
+
   it('?status=Parked in the address is ignored, since a 5.x API answers it with a 400', async () => {
     searchParams = new URLSearchParams('status=Parked');
     renderRuns([parkedRun()], { statusCounts: countsWith({ Parked: 1 }) });
@@ -220,6 +247,7 @@ describe('a run that waits', () => {
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Yes, cancel the run' }));
     await waitFor(() => expect(api.post).toHaveBeenCalledWith('/api/workflow-runs/run-parked/cancel', {}));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Run cancelled. The wait is over.'));
   });
 
   it('keeps the older confirm text on a run that is Running, whatever its later steps do', async () => {
@@ -257,12 +285,7 @@ describe('a run that waits', () => {
   });
 
   it('reads Running while an earlier step runs and a later step is parked, and the parked step reads Waiting', async () => {
-    const run = parkedRun({
-      status: 'Running',
-      wait: null,
-      actions: [parkedAction(1, 'Running', { attempts: 1 }), parkedAction(2, 'Parked', { wait: waitBody() })],
-    });
-    const list = await openParked(run);
+    const list = await openParked(runningRunWithParkedStep());
 
     const cards = within(list).getAllByRole('listitem');
     expect(cards).toHaveLength(2);
@@ -270,9 +293,35 @@ describe('a run that waits', () => {
     expect(within(cards[1]).getByText('Waiting')).toBeInTheDocument();
     expect(within(screen.getByRole('list', { name: 'Runs' })).getByText('Running')).toBeInTheDocument();
     expect(within(screen.getByRole('list', { name: 'Runs' })).queryByText('Waiting')).toBeNull();
-    // The run is Running, so the run's own facts carry no wait.
-    expect(within(runFacts()).queryByText('Waiting for', { selector: 'dt' })).toBeNull();
+    // Core sends the run's wait here too, so the run's own facts say what holds the later step.
+    expect(within(runFacts()).getByText('Waiting for', { selector: 'dt' })).toBeInTheDocument();
+    expect(within(runFacts()).getByText('Until', { selector: 'dt' })).toBeInTheDocument();
     expect(screen.getByTestId('run-note')).toHaveTextContent(/^Live\./);
+  });
+
+  it('a Cancelled step that kept its wait says nothing about the clock, and the run has no wait facts', async () => {
+    const list = await openParked(cancelledParkedRun());
+
+    const cards = within(list).getAllByRole('listitem');
+    expect(cards).toHaveLength(3);
+    expect(within(cards[1]).getByText('Cancelled')).toBeInTheDocument();
+    expect(within(cards[1]).getByText('Waiting for', { selector: 'dt' })).toBeInTheDocument();
+    expect(within(cards[1]).getByText('Deadline', { selector: 'dt' })).toBeInTheDocument();
+    expect(within(cards[1]).getByText('Parked at', { selector: 'dt' })).toBeInTheDocument();
+    expect(within(cards[1]).queryByText('Until', { selector: 'dt' })).toBeNull();
+    expect(within(cards[1]).queryByText('Waiting since', { selector: 'dt' })).toBeNull();
+    expect(cards[1]).not.toHaveTextContent(/, in \d|deadline passed/);
+    expect(within(runFacts()).queryByText('Waiting for', { selector: 'dt' })).toBeNull();
+  });
+
+  it('a Cancelled step whose deadline is already behind it does not say the deadline passed', async () => {
+    const past = waitBody({ deadline: new Date(Date.now() - 2 * 3_600_000).toISOString() });
+    const run = cancelledParkedRun();
+    const list = await openParked({ ...run, actions: [run.actions[0], { ...run.actions[1], wait: past }, run.actions[2]] });
+
+    const card = within(list).getAllByRole('listitem')[1];
+    expect(within(card).getByText('Deadline', { selector: 'dt' })).toBeInTheDocument();
+    expect(card).not.toHaveTextContent(/deadline passed|, in \d/);
   });
 
   it('a Parked run that carries no wait object still reads Waiting and the note is shown', async () => {
@@ -281,7 +330,7 @@ describe('a run that waits', () => {
     expect(within(screen.getByRole('list', { name: 'Runs' })).getByText('Waiting')).toBeInTheDocument();
     const note = screen.getByTestId('run-note');
     expect(note).toHaveTextContent(
-      'Waiting. Nothing is running. The run carries on when what it waits for happens or its deadline passes. Retry is not offered while an action waits. Cancel the run to end the wait.',
+      'Waiting. Nothing is running. The run carries on when what it waits for happens or its deadline passes. The waiting action cannot be retried. Cancel the run to end the wait.',
     );
     expect(within(runFacts()).queryByText('Waiting for', { selector: 'dt' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Cancel run' })).toBeInTheDocument();
@@ -293,6 +342,37 @@ describe('a run that waits', () => {
     const note = screen.getByTestId('run-note');
     expect(note).toHaveTextContent(/^Waiting for the entry to reach the state 'Published'\. Nothing is running\./);
     expect(note).not.toHaveTextContent(/idempotency|same key/i);
+  });
+
+  it('keeps a long unbroken description from stretching the note', async () => {
+    await openParked(parkedRun({ wait: waitBody({ description: 'z'.repeat(300) }) }));
+
+    expect(screen.getByTestId('run-note')).toHaveClass('break-words');
+    expect(screen.getByTestId('run-note')).toHaveTextContent(`Waiting for ${'z'.repeat(300)}. Nothing is running.`);
+  });
+
+  it('says the waiting step cannot be retried but still offers Retry on an earlier failed step that continued', async () => {
+    const run = parkedRun({
+      actions: [
+        parkedAction(1, 'Failed', { retryable: true, error: 'Bad gateway', onFailure: 'Continue' }),
+        parkedAction(2, 'Parked', { wait: waitBody() }),
+      ],
+    });
+    await openParked(run);
+
+    expect(screen.getByRole('button', { name: /Retry action 1/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Retry action 2/ })).toBeNull();
+    expect(screen.getByTestId('run-note')).toHaveTextContent('The waiting action cannot be retried.');
+    expect(screen.getByTestId('run-note')).not.toHaveTextContent(/Retry is not offered/);
+  });
+
+  it('keeps the idempotency note for an Unknown step ahead of a parked one', async () => {
+    const run = parkedRun({
+      actions: [parkedAction(1, 'Unknown', { error: 'Timed out.' }), parkedAction(2, 'Parked', { wait: waitBody() })],
+    });
+    await openParked(run);
+
+    expect(screen.getByTestId('run-note')).toHaveTextContent('A retry sends the same idempotency key');
   });
 
   it('renders a wait with no dates, an unknown kind and extra members, and its text as text', async () => {

@@ -26,9 +26,9 @@ import { smokeApiUrl } from './api-url';
  * `RunStatus` is deliberately absent from the list below. The API serialises it as a bare
  * `"type": "string"` in `RunResponse` and `AttemptResponse` rather than as a named enum, so there
  * is nothing published to compare against. That is the remaining half of #1 and it is filed against
- * barakoCMS; when the API names it, one entry here closes it. Core master now names it, but the
- * API the pull requests pin (4.7.0) still sends a bare string, and the schema check below has no way
- * to skip a schema, so adding it waits for a newer pin. The console's list now holds `Parked`
+ * barakoCMS; when the API names it, one entry here closes it. Core master now publishes the status as
+ * an inline enum on the field, not as a named schema, and the API the pull requests pin (4.7.0)
+ * still sends a bare string, so there is no schema here to compare yet. The console's list now holds `Parked`
  * (barakoCMS 6.0), and smoke/workflow-runs.spec.ts holds that one value to the API instead.
  */
 

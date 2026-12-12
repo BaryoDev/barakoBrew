@@ -8,10 +8,14 @@ const CANCELLED = 'Cancelled. Actions that had not started did not run. A cancel
  * cancel. The first line is what it waits for, left out when core sent no wait or no description.
  */
 function waitingNote(description: string | null | undefined): string {
-  const what = waitText(description)?.replace(/[.\s]+$/, '');
+  const said = waitText(description);
+  // One full stop at the end is dropped, since the note adds its own. A cut ("...") is kept, so the
+  // note does not read as complete.
+  const what = said?.endsWith('...') ? said : said?.replace(/\.$/, '');
   const rest =
-    'Nothing is running. The run carries on when what it waits for happens or its deadline passes. Retry is not offered while an action waits. Cancel the run to end the wait.';
-  return what ? `Waiting for ${what}. ${rest}` : `Waiting. ${rest}`;
+    'Nothing is running. The run carries on when what it waits for happens or its deadline passes. The waiting action cannot be retried. Cancel the run to end the wait.';
+  if (!what) return `Waiting. ${rest}`;
+  return `Waiting for ${what}${what.endsWith('...') ? '' : '.'} ${rest}`;
 }
 
 /**
@@ -31,10 +35,10 @@ export function runNote(
   // invite one is said here.
   if (isRolledBack(run)) return 'Rolled back or abandoned. Its actions are not retried.';
   if (isStopped(run)) return CANCELLED;
-  if (run.status === 'Parked') return waitingNote(run.wait?.description);
   if (unknown) {
     return `The ${unknown.actionType} request timed out, so it may already have gone out. A retry sends the same idempotency key, so a receiver that honours it drops the duplicate. Accepting that risk is a decision only a person can make.`;
   }
+  if (run.status === 'Parked') return waitingNote(run.wait?.description);
   if (run.status === 'PartiallyFailed') {
     return 'Some actions already went out, so this is not a plain failure. Retrying the failed action continues the run from there. The ones that succeeded are not sent again.';
   }
@@ -49,7 +53,7 @@ export function runNote(
 
 export function RunNote({ run }: { run: Parameters<typeof runNote>[0] }) {
   return (
-    <p data-testid="run-note" className="bg-secondary text-muted-foreground mt-4 rounded-xl p-3.5 text-[13px] leading-relaxed">
+    <p data-testid="run-note" className="bg-secondary text-muted-foreground mt-4 rounded-xl p-3.5 text-[13px] leading-relaxed break-words">
       {runNote(run)}
     </p>
   );
