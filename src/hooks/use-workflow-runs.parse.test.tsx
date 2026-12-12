@@ -107,16 +107,17 @@ describe('a wait on a run', () => {
         return result.current.data!;
     }
 
-    it('a run with a wait on the run and on an action keeps both', async () => {
-        const data = await read(parkedRun());
+    it('a run with a wait on the run and on an action keeps both, and a member that is not text is read as missing', async () => {
+        const data = await read(parkedRun({ wait: { ...waitBody(), answer: 5 } }));
 
-        expect(data.wait).toMatchObject({ kind: 'EntryState', expect: 'Published', resumedBy: null });
+        // One member that is not text is read as missing. The rest of the wait stays.
+        expect(data.wait).toMatchObject({ kind: 'EntryState', expect: 'Published', resumedBy: null, answer: null });
         expect(data.actions).toHaveLength(3);
         expect(data.actions[1].wait).toMatchObject({ kind: 'EntryState', description: "the entry to reach the state 'Published'" });
         expect(data.actions[0].wait).toBeNull();
     });
 
-    it('a run from a 5.x core with no wait parses and has none', async () => {
+    it('a run from a 5.x core with no wait parses and has none (a guard: it passes on master too)', async () => {
         const data = await read(run('run-parked', 'Running'));
 
         expect(data.wait ?? null).toBeNull();
@@ -124,14 +125,14 @@ describe('a wait on a run', () => {
         expect(data.actions[0].wait ?? null).toBeNull();
     });
 
-    it('a wait with no parkedAt and no resumedBy, as a met ActionLink step has, parses', async () => {
+    it('a wait with no parkedAt and no resumedBy parses, and a parkedAt that is not text is read as none', async () => {
         const wait = {
             kind: 'ActionLink',
             description: "a link for the 'Approve' transition on an entry of type 'Claim' to be answered",
             expect: 'Approve',
             deadline: '2026-12-20T10:00:00Z',
         };
-        const data = await read(parkedRun({ wait }));
+        const data = await read(parkedRun({ wait: { ...wait, parkedAt: 5 } }));
 
         expect(data.wait).toMatchObject(wait);
         expect(data.wait?.parkedAt ?? null).toBeNull();
@@ -139,16 +140,19 @@ describe('a wait on a run', () => {
     });
 
     it('a wait with an unknown kind and extra members parses and keeps the kind as sent', async () => {
-        const data = await read(parkedRun({ wait: { ...waitBody(), kind: 'Acme.Shipment', priority: 3, tags: ['a'] } }));
+        const data = await read(parkedRun({ wait: { ...waitBody(), kind: 'Acme.Shipment', priority: 3, tags: ['a'], deadline: 17 } }));
 
         expect(data.wait?.kind).toBe('Acme.Shipment');
         expect(data.wait).toMatchObject({ priority: 3 });
+        expect(data.wait?.deadline ?? null).toBeNull();
     });
 
     it('a wait with no dates parses', async () => {
-        const data = await read(parkedRun({ wait: { kind: 'Callback', description: 'a callback', expect: null, deadline: null } }));
+        const data = await read(parkedRun({ wait: { kind: 'Callback', description: 'a callback', expect: 7, deadline: null } }));
 
         expect(data.wait?.kind).toBe('Callback');
+        expect(data.wait?.description).toBe('a callback');
+        expect(data.wait?.expect ?? null).toBeNull();
         expect(data.wait?.deadline ?? null).toBeNull();
     });
 

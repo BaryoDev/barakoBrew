@@ -169,7 +169,11 @@ export interface WorkflowRun {
   compensation?: string | null;
   /** When the run last changed. Absent from an API before barakoCMS#1164. */
   updatedAt?: string | null;
-  /** What the run waits for. Null unless its status is Parked, absent from an API before 6.0. */
+  /**
+   * What the run waits for. Core sends it while any action is parked, so a run that still reads
+   * Running because an earlier action runs carries one too. Null otherwise, absent from an API
+   * before 6.0.
+   */
   wait?: RunWait | null;
 }
 
@@ -178,20 +182,24 @@ export interface WorkflowRun {
  * reaches the screen. An action's status stays a string: the screen only compares it, and it is a
  * different enum from the run's.
  */
+/** One member of a wait. A value that is not text is read as null, and the rest of the wait stays. */
+const waitMember = z.string().nullish().catch(null);
+
 /**
- * A wait that is not an object is read as no wait, so one odd member from a module cannot blank the
- * run list. Nothing in it is required.
+ * A wait that is not an object is read as no wait, and a member that is not text as a missing one,
+ * so one odd member from a module cannot blank the run list or the rest of its wait. Nothing in it
+ * is required.
  */
 const waitSchema = z
   .looseObject({
-    kind: z.string().nullish(),
-    description: z.string().nullish(),
-    expect: z.string().nullish(),
-    deadline: z.string().nullish(),
-    parkedAt: z.string().nullish(),
-    resumedBy: z.string().nullish(),
-    resumedAt: z.string().nullish(),
-    answer: z.string().nullish(),
+    kind: waitMember,
+    description: waitMember,
+    expect: waitMember,
+    deadline: waitMember,
+    parkedAt: waitMember,
+    resumedBy: waitMember,
+    resumedAt: waitMember,
+    answer: waitMember,
   })
   .nullish()
   .catch(null) satisfies z.ZodType<RunWait | null | undefined>;
