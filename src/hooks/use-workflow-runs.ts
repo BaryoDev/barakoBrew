@@ -44,13 +44,38 @@ export const ANY_STATUS = 'all';
  * RunStatus on the server. The status chips offer exactly these. A run read is not parsed against
  * them: a status this console does not know is shown as its own text on a neutral badge, so one
  * new member on the server does not blank the whole list. smoke/enums.spec.ts cannot hold this one
- * to the server: the API publishes the field as a bare string.
+ * to the server: the API publishes the field as a bare string. `Parked` is barakoCMS 6.0's, for a run
+ * that waits (it reads Waiting on screen, the wire value stays `Parked`).
  */
-export const RUN_STATUSES = ['Pending', 'Running', 'Succeeded', 'Failed', 'PartiallyFailed', 'Cancelled'] as const;
+export const RUN_STATUSES = ['Pending', 'Running', 'Succeeded', 'Failed', 'PartiallyFailed', 'Cancelled', 'Parked'] as const;
 
 export type RunStatus = (typeof RUN_STATUSES)[number];
 
+/**
+ * What a run or an action waits for (barakoCMS 6.0, `WaitResponse`). Every member is optional here:
+ * a met-when-begun wait has no `parkedAt`, `kind` is an open string (a module may add its own), and
+ * all of it is text from core or from a module's trigger, so it is only ever shown as text.
+ */
+export interface RunWait {
+  kind?: string | null;
+  /** One sentence, at most 300 characters. */
+  description?: string | null;
+  expect?: string | null;
+  deadline?: string | null;
+  parkedAt?: string | null;
+  /** `ConditionMet` or `TimedOut`, null while the wait is open. */
+  resumedBy?: string | null;
+  resumedAt?: string | null;
+  /** A Decision's chosen option id, else null. */
+  answer?: string | null;
+}
+
 export interface WorkflowActionAttempt {
+  /**
+   * What this action waits for, or waited for: null for an action that never waited, kept after the
+   * wait ended. Absent from an API before 6.0.
+   */
+  wait?: RunWait | null;
   /**
    * The workflow's label for this action as it was when the run was queued (barakoCMS#1314). Null
    * when the action had none, absent from an API before that.
@@ -144,6 +169,8 @@ export interface WorkflowRun {
   compensation?: string | null;
   /** When the run last changed. Absent from an API before barakoCMS#1164. */
   updatedAt?: string | null;
+  /** What the run waits for. Null unless its status is Parked, absent from an API before 6.0. */
+  wait?: RunWait | null;
 }
 
 /**
@@ -151,6 +178,24 @@ export interface WorkflowRun {
  * reaches the screen. An action's status stays a string: the screen only compares it, and it is a
  * different enum from the run's.
  */
+/**
+ * A wait that is not an object is read as no wait, so one odd member from a module cannot blank the
+ * run list. Nothing in it is required.
+ */
+const waitSchema = z
+  .looseObject({
+    kind: z.string().nullish(),
+    description: z.string().nullish(),
+    expect: z.string().nullish(),
+    deadline: z.string().nullish(),
+    parkedAt: z.string().nullish(),
+    resumedBy: z.string().nullish(),
+    resumedAt: z.string().nullish(),
+    answer: z.string().nullish(),
+  })
+  .nullish()
+  .catch(null) satisfies z.ZodType<RunWait | null | undefined>;
+
 const attemptEntrySchema = z.looseObject({
   number: z.number(),
   startedAt: z.string().nullish(),
@@ -190,6 +235,7 @@ const attemptSchema = z.looseObject({
     .nullish(),
   history: z.array(attemptEntrySchema).nullish(),
   droppedAttempts: z.number().nullish(),
+  wait: waitSchema,
 }) satisfies z.ZodType<WorkflowActionAttempt>;
 
 export const workflowRunSchema = z.looseObject({
@@ -209,6 +255,7 @@ export const workflowRunSchema = z.looseObject({
   abandonedAt: z.string().nullish(),
   compensation: z.string().nullish(),
   updatedAt: z.string().nullish(),
+  wait: waitSchema,
 }) satisfies z.ZodType<WorkflowRun>;
 
 /**
@@ -306,12 +353,12 @@ export function isRetryable(attempt: Pick<WorkflowActionAttempt, 'status'>): boo
 }
 
 /**
- * Whether the run can be cancelled from here: it is still waiting or running, nobody has stopped it
- * yet, and the API is new enough to have the route (it sends `cancelledAt`, null until a cancel).
+ * Whether the run can be cancelled from here: it is pending, running or waiting (Parked), nobody has
+ * stopped it yet, and the API is new enough to have the route (it sends `cancelledAt`, null until a cancel).
  */
 export function isCancellable(run: Pick<WorkflowRun, 'status' | 'cancelledAt'>): boolean {
   if (!('cancelledAt' in run) || run.cancelledAt) return false;
-  return run.status === 'Pending' || run.status === 'Running';
+  return run.status === 'Pending' || run.status === 'Running' || run.status === 'Parked';
 }
 
 /**
@@ -429,15 +476,22 @@ export function toneForRunStatus(status: string): Tone {
     case 'PartiallyFailed':
       return 'warning';
     case 'Running':
+    case 'Parked':
       return 'accent';
     default:
       return 'muted';
   }
 }
 
-/** A run status in the words people use. The enum name `PartiallyFailed` is never shown. */
+/** A run status in the words people use. The enum names `PartiallyFailed` and `Parked` are never shown. */
 export function runStatusLabel(status: string): string {
-  return status === 'PartiallyFailed' ? 'Partly failed' : status;
+  if (status === 'PartiallyFailed') return 'Partly failed';
+  return status === 'Parked' ? 'Waiting' : status;
+}
+
+/** An action status in the words people use: `Parked` reads Waiting, the rest as they are. */
+export function attemptStatusLabel(status: string): string {
+  return status === 'Parked' ? 'Waiting' : status;
 }
 
 /**
@@ -470,6 +524,7 @@ export function toneForAttemptStatus(status: string): Tone {
     case 'Unknown':
       return 'warning';
     case 'Running':
+    case 'Parked':
       return 'accent';
     default:
       return 'muted';

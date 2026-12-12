@@ -243,3 +243,25 @@ describe('applying counts from a counts-only read', () => {
     expect(next.totalItems).toBe(7);
   });
 });
+
+describe('a run that starts to wait', () => {
+    it('a poll that moves a run from Running to Parked moves a count between the two keys', () => {
+        const current = page([run('a', '10:00', { status: 'Running' })], { statusCounts: { Running: 3, Parked: 1 }, totalItems: 4 });
+        const changed = run('a', '10:00', { status: 'Parked', updatedAt: '2026-10-19T12:00:00Z' });
+
+        const merged = mergeRunPage(current, [changed]).page;
+
+        expect(merged.items).toHaveLength(1);
+        expect(merged.statusCounts).toEqual({ Running: 2, Parked: 2 });
+        expect(merged.totalItems).toBe(4);
+    });
+
+    it('a run that starts to wait where the held counts have no Parked key adds the key', () => {
+        const current = page([run('a', '10:00', { status: 'Running' })], { statusCounts: { Running: 1 }, totalItems: 1 });
+
+        const merged = mergeRunPage(current, [run('a', '10:00', { status: 'Parked', updatedAt: '2026-10-19T12:00:00Z' })]).page;
+
+        expect(merged.statusCounts).toEqual({ Running: 0, Parked: 1 });
+    });
+});
+

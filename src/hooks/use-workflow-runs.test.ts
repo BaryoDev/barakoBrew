@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   ANY_STATUS,
+  RUN_STATUSES,
+  attemptStatusLabel,
+  canonicalCounts,
   failureKind,
   formatDuration,
   isAbandonable,
@@ -452,5 +455,68 @@ describe('triggerLabel', () => {
     expect(triggerLabel('Article → In review')).toBe('Article to In review');
     expect(triggerLabel('Article->In review')).toBe('Article to In review');
     expect(triggerLabel('ContentPublished')).toBe('ContentPublished');
+  });
+});
+
+describe('a run that waits (Parked on the wire, Waiting on screen)', () => {
+  it('a Parked run can be cancelled', () => {
+    expect(isCancellable({ status: 'Parked', cancelledAt: null })).toBe(true);
+  });
+
+  it('a Parked run that someone already stopped, or from an API with no cancel route, cannot', () => {
+    expect(isCancellable({ status: 'Parked', cancelledAt: '2026-12-01T10:00:00Z' })).toBe(false);
+    expect(isCancellable({ status: 'Parked' })).toBe(false);
+  });
+
+  it('a Parked run reads Waiting in the accent tone', () => {
+    expect(runStatusLabel('Parked')).toBe('Waiting');
+    expect(toneForRunStatus('Parked')).toBe('accent');
+  });
+
+  it('a Parked action reads Waiting in the accent tone, and no other action status changes its words', () => {
+    expect(attemptStatusLabel('Parked')).toBe('Waiting');
+    expect(toneForAttemptStatus('Parked')).toBe('accent');
+    for (const status of ['Pending', 'Running', 'Succeeded', 'Failed', 'Unknown', 'Skipped', 'Cancelled']) {
+      expect(attemptStatusLabel(status)).toBe(status);
+    }
+  });
+
+  it('an unknown run status from a newer core still reads as its own text on a neutral badge', () => {
+    expect(runStatusLabel('Suspended')).toBe('Suspended');
+    expect(toneForRunStatus('Suspended')).toBe('muted');
+  });
+
+  it('a Parked action is not retryable, and core answers 409 to a retry of one', () => {
+    expect(isRetryable({ status: 'Parked' })).toBe(false);
+  });
+
+  it('a Parked run is not stopped, so the action status alone decides whether a retry is offered', () => {
+    expect(runAllowsRetry({ status: 'Parked', cancelledAt: null, compensation: null, abandonedAt: null })).toBe(true);
+  });
+
+  it('a Parked run with an action that succeeded can still be abandoned, as core allows', () => {
+    const action = (status: string) => ({ ordinal: 1, actionType: 'Webhook', status, attempts: 1 });
+    const run = {
+      status: 'Parked',
+      cancelledAt: null,
+      compensation: null,
+      abandonedAt: null,
+      actions: [action('Succeeded'), action('Parked')],
+    };
+    expect(isAbandonable(run)).toBe(true);
+  });
+
+  it('RUN_STATUSES holds the seven statuses core 6.0 serves', () => {
+    expect([...RUN_STATUSES].sort()).toEqual(
+      ['Cancelled', 'Failed', 'Parked', 'PartiallyFailed', 'Pending', 'Running', 'Succeeded'],
+    );
+  });
+
+  it('counts keyed parked in lower case read as Parked', () => {
+    expect(canonicalCounts({ parked: 2, failed: 1 })).toEqual({ Parked: 2, Failed: 1 });
+  });
+
+  it('counts with no Parked key stay without one, as a 5.x API sends them', () => {
+    expect(canonicalCounts({ Failed: 1 })).toEqual({ Failed: 1 });
   });
 });

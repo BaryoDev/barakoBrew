@@ -11,6 +11,7 @@ vi.mock('@/lib/api', async () => {
 vi.mock('@/hooks/use-tenants', () => ({ useCurrentTenant: () => 'default' }));
 
 const { api, isResponseShapeError } = await import('@/lib/api');
+const { parkedRun, waitBody } = await import('@/test/parked-run-fixture');
 const { useWorkflowRuns, useWorkflowRun } = await import('./use-workflow-runs');
 
 /** A run as Features/WorkflowRuns/RunResponse writes it. */
@@ -95,5 +96,79 @@ describe('the run reads', () => {
 
         await waitFor(() => expect(result.current.isError).toBe(true));
         expect(isResponseShapeError(result.current.error)).toBe(true);
+    });
+});
+
+describe('a wait on a run', () => {
+    async function read(body: unknown) {
+        vi.mocked(api.get).mockResolvedValue({ data: body });
+        const { result } = renderHook(() => useWorkflowRun('run-parked'), { wrapper });
+        await waitFor(() => expect(result.current.isSuccess).toBe(true));
+        return result.current.data!;
+    }
+
+    it('a run with a wait on the run and on an action keeps both', async () => {
+        const data = await read(parkedRun());
+
+        expect(data.wait).toMatchObject({ kind: 'EntryState', expect: 'Published', resumedBy: null });
+        expect(data.actions).toHaveLength(3);
+        expect(data.actions[1].wait).toMatchObject({ kind: 'EntryState', description: "the entry to reach the state 'Published'" });
+        expect(data.actions[0].wait).toBeNull();
+    });
+
+    it('a run from a 5.x core with no wait parses and has none', async () => {
+        const data = await read(run('run-parked', 'Running'));
+
+        expect(data.wait ?? null).toBeNull();
+        expect(data.actions).toHaveLength(1);
+        expect(data.actions[0].wait ?? null).toBeNull();
+    });
+
+    it('a wait with no parkedAt and no resumedBy, as a met ActionLink step has, parses', async () => {
+        const wait = {
+            kind: 'ActionLink',
+            description: "a link for the 'Approve' transition on an entry of type 'Claim' to be answered",
+            expect: 'Approve',
+            deadline: '2026-12-20T10:00:00Z',
+        };
+        const data = await read(parkedRun({ wait }));
+
+        expect(data.wait).toMatchObject(wait);
+        expect(data.wait?.parkedAt ?? null).toBeNull();
+        expect(data.wait?.resumedBy ?? null).toBeNull();
+    });
+
+    it('a wait with an unknown kind and extra members parses and keeps the kind as sent', async () => {
+        const data = await read(parkedRun({ wait: { ...waitBody(), kind: 'Acme.Shipment', priority: 3, tags: ['a'] } }));
+
+        expect(data.wait?.kind).toBe('Acme.Shipment');
+        expect(data.wait).toMatchObject({ priority: 3 });
+    });
+
+    it('a wait with no dates parses', async () => {
+        const data = await read(parkedRun({ wait: { kind: 'Callback', description: 'a callback', expect: null, deadline: null } }));
+
+        expect(data.wait?.kind).toBe('Callback');
+        expect(data.wait?.deadline ?? null).toBeNull();
+    });
+
+    it('a wait that is not an object is read as no wait, and the run still parses', async () => {
+        const data = await read(parkedRun({ wait: 'soon', actions: [{ ...parkedRun().actions[1], wait: 7 }] }));
+
+        expect(data.status).toBe('Parked');
+        expect(data.wait ?? null).toBeNull();
+        expect(data.actions).toHaveLength(1);
+        expect(data.actions[0].wait ?? null).toBeNull();
+    });
+
+    it('a list with a Parked count keeps the key and reads parked in lower case as Parked', async () => {
+        vi.mocked(api.get).mockResolvedValue({
+            data: { ...envelope([parkedRun()]), statusCounts: { running: 1, parked: 2 } },
+        });
+
+        const { result } = renderHook(() => useWorkflowRuns({ page: 1 }), { wrapper });
+
+        await waitFor(() => expect(result.current.isSuccess).toBe(true));
+        expect(result.current.data?.statusCounts).toEqual({ Running: 1, Parked: 2 });
     });
 });
