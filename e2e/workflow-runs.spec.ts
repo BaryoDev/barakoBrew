@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { authed, pageOf, stubShell } from './helpers';
+import { countsWith, countsWithoutParked, parkedRun } from '../src/test/parked-run-fixture';
 
 /**
  * The workflow runs screen: does the list read at a glance, and is the retry button offered only
@@ -635,3 +636,83 @@ test.describe('workflow runs live', () => {
     await expect.poll(() => detailReads.length).toBeGreaterThan(before);
   });
 });
+
+test.describe('a run that waits', () => {
+  const WAITING = parkedRun({ id: 'run-waiting' });
+  const FAILED = run('run-bad', 'Push to the CDN', 'Failed', [attempt(1, 'Webhook', 'Failed', { error: 'Bad gateway' })]);
+
+  /** The list as a 6.0 API serves it, filtered by `status` the way the API does, and a quiet poll. */
+  async function stubWaiting(page: Page, counts: Record<string, number>) {
+    const asked: URL[] = [];
+    const cancels: string[] = [];
+    await page.route(/\/api\/workflow-runs(\?|$)/, (route) => {
+      const url = new URL(route.request().url());
+      asked.push(url);
+      if (url.searchParams.has('changedSince')) return route.fulfill({ json: { ...pageOf([]), cursor: 'quiet' } });
+      const status = url.searchParams.get('status');
+      const all = [WAITING, FAILED];
+      return route.fulfill({ json: { ...pageOf(status ? all.filter((r) => r.status === status) : all), statusCounts: counts } });
+    });
+    await page.route(/\/api\/workflow-runs\/[^/]+$/, (route) => {
+      const id = route.request().url().split('/').pop();
+      const found = [WAITING, FAILED].find((r) => r.id === id);
+      return found ? route.fulfill({ json: found }) : route.fulfill({ status: 404, json: { message: 'Not found' } });
+    });
+    await page.route('**/api/workflow-runs/*/cancel', (route) => {
+      cancels.push(new URL(route.request().url()).pathname);
+      return route.fulfill({ json: {} });
+    });
+    return { asked, cancels };
+  }
+
+  test('has a Waiting chip with its count, and choosing it asks for status=Parked', async ({ page }) => {
+    await authed(page);
+    await stubShell(page);
+    const { asked } = await stubWaiting(page, countsWith({ Parked: 1, Failed: 1 }));
+    await page.goto('/workflow-runs');
+    await expect(page.getByRole('heading', { name: 'Workflow runs' })).toBeVisible({ timeout: 15000 });
+
+    await expect(chip(page, 'Waiting')).toHaveAccessibleName('Waiting, 1 run');
+    await chip(page, 'Waiting').click();
+
+    await expect(chip(page, 'Waiting')).toHaveAttribute('aria-pressed', 'true');
+    await expect.poll(() => asked.some((url) => url.searchParams.get('status') === 'Parked')).toBe(true);
+    const list = page.getByRole('list', { name: 'Runs' });
+    await expect(list.getByText('Approve the claim')).toBeVisible();
+    await expect(list.getByText('Push to the CDN')).toBeHidden();
+  });
+
+  test('shows what the run waits for and until when, offers Cancel run and no Retry, and cancels after asking', async ({ page }) => {
+    await authed(page);
+    await stubShell(page);
+    const { cancels } = await stubWaiting(page, countsWith({ Parked: 1, Failed: 1 }));
+    await page.goto('/workflow-runs');
+    await page.getByRole('button', { name: /Approve the claim/ }).click();
+
+    await expect(actions(page)).toHaveCount(3, { timeout: 15000 });
+    await expect(page.getByRole('main').getByText("the entry to reach the state 'Published'").first()).toBeVisible();
+    await expect(page.getByText('Until', { exact: true }).first()).toBeVisible();
+    await expect(actions(page).nth(1)).toContainText('Waiting');
+    await expect(page.getByRole('button', { name: /Retry/ })).toHaveCount(0);
+    await expect(page.getByTestId('run-note')).toContainText('Cancel the run to end the wait.');
+
+    await page.getByRole('button', { name: 'Cancel run' }).click();
+    await expect(page.getByRole('alertdialog')).toContainText('The wait ends and nothing after it runs.');
+    expect(cancels).toEqual([]);
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Yes, cancel the run' }).click();
+
+    await expect.poll(() => cancels).toEqual(['/api/workflow-runs/run-waiting/cancel']);
+  });
+
+  test('a list with no Parked count, as a 5.x API sends it, has no Waiting chip', async ({ page }) => {
+    await authed(page);
+    await stubShell(page);
+    await stubWaiting(page, countsWithoutParked({ Failed: 1 }));
+    await page.goto('/workflow-runs');
+    await expect(page.getByRole('heading', { name: 'Workflow runs' })).toBeVisible({ timeout: 15000 });
+
+    await expect(chip(page, 'Failed')).toBeVisible();
+    await expect(chip(page, 'Waiting')).toHaveCount(0);
+  });
+});
+
