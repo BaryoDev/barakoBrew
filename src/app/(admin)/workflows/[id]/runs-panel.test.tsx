@@ -99,6 +99,19 @@ describe('RunsPanel', () => {
       expect(useWorkflowDebugLogs).not.toHaveBeenCalled();
     });
 
+    it('a waiting run reads Waiting and never Parked', () => {
+      useWorkflowRuns.mockReturnValue({
+        isLoading: false,
+        isError: false,
+        data: { items: [listRun('r-1', { status: 'Parked' })] },
+      });
+      render(<RunsPanel workflowId="wf-1" />);
+
+      const link = within(screen.getByRole('list', { name: 'Recent runs' })).getByRole('link');
+      expect(link).toHaveTextContent('Waiting');
+      expect(link).not.toHaveTextContent('Parked');
+    });
+
     it('says Partly failed and writes the trigger arrow as a word', () => {
       useWorkflowRuns.mockReturnValue({
         isLoading: false,

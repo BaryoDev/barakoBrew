@@ -45,4 +45,14 @@ describe('Recent runs', () => {
     const { container } = render(<RecentRuns workflowId="w1" />);
     expect(container.querySelector('.pulse')).not.toBeNull();
   });
+
+  it('a waiting run reads Waiting, never Parked, and does not pulse', () => {
+    items = [row({ status: 'Parked', actions: [{ ordinal: 1, actionType: 'Webhook', status: 'Parked', attempts: 0 }] })];
+    const { container } = render(<RecentRuns workflowId="w1" />);
+
+    expect(screen.getByText('Waiting')).toBeInTheDocument();
+    expect(screen.queryByText('Parked')).toBeNull();
+    expect(container.querySelector('.pulse')).toBeNull();
+    expect(screen.getByRole('img', { name: '1 action: 1 waiting' })).toBeInTheDocument();
+  });
 });

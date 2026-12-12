@@ -8,9 +8,11 @@ import { IconRefresh } from '@/components/icons';
 import { cn } from '@/lib/utils';
 import { exactTime, momentLabel } from '@/lib/relative-time';
 import { extraActionLabel } from '@/lib/workflow-parameters';
+import { waitFacts } from '@/lib/run-wait';
 import {
   FAILURE_KINDS,
   attemptLabel,
+  attemptStatusLabel,
   failureKind,
   formatDuration,
   isRetryable,
@@ -78,7 +80,7 @@ function RetryButton({
  * the same one: the server works out for its audit entry whether the failure was permanent.
  */
 export function AttemptCard({ attempt, onRetry, retrying, canRetry = true }: AttemptCardProps) {
-  const facts: { label: string; value: string; title?: string }[] = [
+  const facts: { label: string; value: string; title?: string; prose?: boolean }[] = [
     { label: 'Attempts', value: String(attempt.attempts) },
     { label: 'Took', value: formatDuration(attempt.durationMs) },
   ];
@@ -98,6 +100,8 @@ export function AttemptCard({ attempt, onRetry, retrying, canRetry = true }: Att
     // Retrying this one is refused; retrying the action that halted the run queues it again.
     facts.push({ label: 'Skipped because', value: `action ${attempt.haltedBy} failed` });
   }
+
+  facts.push(...waitFacts(attempt.wait));
 
   if (attempt.compensation) facts.push({ label: 'Undo', value: undoText(attempt.compensation) });
   const outputs = Object.keys(attempt.outputs ?? {});
@@ -140,7 +144,7 @@ export function AttemptCard({ attempt, onRetry, retrying, canRetry = true }: Att
           {(attemptLabel(attempt) ?? extraActionLabel(attempt.actionType)) && (
             <span className="text-[14.5px] font-semibold">{attemptLabel(attempt) ?? extraActionLabel(attempt.actionType)}</span>
           )}
-          <StatusBadge tone={toneForAttemptStatus(attempt.status)}>{attempt.status}</StatusBadge>
+          <StatusBadge tone={toneForAttemptStatus(attempt.status)}>{attemptStatusLabel(attempt.status)}</StatusBadge>
 
           {kind && (
             <StatusBadge tone={FAILURE_KINDS[kind].tone} dot={false}>
@@ -166,7 +170,10 @@ export function AttemptCard({ attempt, onRetry, retrying, canRetry = true }: Att
           {facts.map((fact) => (
             <div key={fact.label} className="flex min-w-0 justify-between gap-3">
               <dt className="text-muted-foreground">{fact.label}</dt>
-              <dd title={fact.title} className="min-w-0 text-right font-mono tabular-nums break-words">
+              <dd
+                title={fact.title}
+                className={cn('min-w-0 text-right break-words', fact.prose ? 'font-sans' : 'font-mono tabular-nums')}
+              >
                 {fact.value}
               </dd>
             </div>
@@ -198,6 +205,8 @@ function nodeTone(attempt: Pick<WorkflowActionAttempt, 'status' | 'nextAttemptAt
       return 'bg-[var(--warning-soft)] text-warning border border-warning';
     case 'Running':
       return 'bg-primary text-primary-foreground pulse';
+    case 'Parked':
+      return 'bg-accent text-accent-foreground border border-primary';
     default:
       return 'bg-secondary text-muted-foreground';
   }
@@ -252,7 +261,7 @@ function TryList({ attempt }: { attempt: WorkflowActionAttempt }) {
           <li key={entry.number} className="rounded-md border p-2 text-[12px]">
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-mono font-medium tabular-nums">Try {entry.number}</span>
-              <StatusBadge tone={toneForAttemptStatus(entry.outcome)}>{entry.outcome}</StatusBadge>
+              <StatusBadge tone={toneForAttemptStatus(entry.outcome)}>{attemptStatusLabel(entry.outcome)}</StatusBadge>
               <span className="text-muted-foreground font-mono tabular-nums">{tryFacts(entry)}</span>
             </div>
             {entry.error && (

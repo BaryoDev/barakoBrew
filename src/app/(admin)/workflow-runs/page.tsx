@@ -43,6 +43,7 @@ import {
 } from '@/hooks/use-workflow-runs';
 import { AttemptCard } from './attempt-card';
 import { RunNote } from './run-note';
+import { waitFacts } from '@/lib/run-wait';
 
 // The canvas draws Cancel run and Abandon as a neutral outline with red text and a red border on hover.
 const DANGER_OUTLINE = 'text-destructive hover:text-destructive hover:border-destructive';
@@ -60,12 +61,13 @@ function momentTitle(value: string | null | undefined): string | undefined {
 }
 
 function RunFacts({ run }: { run: WorkflowRun }) {
-  const facts: { label: string; value: string; title?: string }[] = [
+  const facts: { label: string; value: string; title?: string; prose?: boolean }[] = [
     { label: 'Trigger', value: triggerLabel(run.triggerEvent) },
     { label: 'Content type', value: run.contentType },
     // The canvas reads "{title} · {id}". With no title sent, the bare id as before.
     { label: 'Content', value: run.contentTitle?.trim() ? `${run.contentTitle.trim()} · ${run.contentId}` : run.contentId },
     { label: 'Started', value: formatMoment(run.createdAt) || 'n/a', title: momentTitle(run.createdAt) },
+    ...waitFacts(run.wait),
   ];
 
   const completed = formatMoment(run.completedAt);
@@ -82,7 +84,7 @@ function RunFacts({ run }: { run: WorkflowRun }) {
       {facts.map((fact) => (
         <div key={fact.label} className="border-border flex justify-between gap-3 border-b pb-1.5">
           <dt className="text-muted-foreground shrink-0">{fact.label}</dt>
-          <dd title={fact.title} className="min-w-0 text-right font-mono break-words">
+          <dd title={fact.title} className={cn('min-w-0 text-right break-words', fact.prose ? 'font-sans' : 'font-mono')}>
             {fact.value}
           </dd>
         </div>
@@ -96,8 +98,18 @@ function RunFacts({ run }: { run: WorkflowRun }) {
  * status per request, so Running lists and counts the Running runs only, and a chip never promises
  * more rows than it opens. Pending runs are under Every status.
  */
-export const STATUS_SEGMENTS: { status: string; label: string; counts: readonly string[] }[] = [
+export const STATUS_SEGMENTS: {
+  status: string;
+  label: string;
+  counts: readonly string[];
+  /**
+   * Offered only when the list's counts carry this status. A 5.x API sends no Parked count and
+   * answers `status=Parked` with a 400, so a chip for it would be a dead end.
+   */
+  needsCount?: boolean;
+}[] = [
   { status: 'Running', label: 'Running', counts: ['Running'] },
+  { status: 'Parked', label: 'Waiting', counts: ['Parked'], needsCount: true },
   { status: 'Failed', label: 'Failed', counts: ['Failed'] },
   { status: 'PartiallyFailed', label: 'Partly failed', counts: ['PartiallyFailed'] },
   { status: 'Succeeded', label: 'Succeeded', counts: ['Succeeded'] },
@@ -121,7 +133,7 @@ function StatusChips({
   const total = counts ? Object.values(counts).reduce((sum, n) => sum + n, 0) : null;
   const chips: { status: string; label: string; count: number | null }[] = [
     { status: ANY_STATUS, label: 'Every status', count: total },
-    ...STATUS_SEGMENTS.map((segment) => ({
+    ...STATUS_SEGMENTS.filter((segment) => !segment.needsCount || (counts && segment.status in counts)).map((segment) => ({
       status: segment.status,
       label: segment.label,
       count: counts ? segment.counts.reduce((sum, key) => sum + (counts[key] ?? 0), 0) : null,
@@ -242,7 +254,8 @@ export default function WorkflowRunsPage() {
   // Only a status the chips offer counts, so a mistyped link shows every run rather than none.
   const linkedStatus = searchParams.get('status');
   const [status, setStatus] = useState<string>(
-    STATUS_SEGMENTS.some((segment) => segment.status === linkedStatus) ? (linkedStatus as string) : ANY_STATUS,
+    // A segment that needs a count is not taken from the address: the API may be one that answers it with a 400.
+    STATUS_SEGMENTS.some((segment) => segment.status === linkedStatus && !segment.needsCount) ? (linkedStatus as string) : ANY_STATUS,
   );
   const [page, setPage] = useState(1);
   const linked = searchParams.get('run');
@@ -259,16 +272,16 @@ export default function WorkflowRunsPage() {
   // The run opened by default, remembered so a poll that puts a newer run first does not change it.
   const [defaultId, setDefaultId] = useState<string | null>(null);
   // Held here, not inside the run's panel, so a poll that changes the run cannot unmount an open dialog.
-  const [confirming, setConfirming] = useState<{ kind: 'cancel' | 'abandon'; id: string; name: string } | null>(null);
+  const [confirming, setConfirming] = useState<{ kind: 'cancel' | 'abandon'; id: string; name: string; waiting: boolean } | null>(null);
   // What the dialog says, kept through its closing animation once `confirming` is cleared.
   const [shown, setShown] = useState(confirming);
   if (confirming && confirming !== shown) setShown(confirming);
   // The button that opened the dialog, so focus goes back to it on close.
   const opener = useRef<HTMLButtonElement | null>(null);
 
-  function ask(kind: 'cancel' | 'abandon', target: { id: string; workflowName: string }, button: HTMLButtonElement) {
+  function ask(kind: 'cancel' | 'abandon', target: { id: string; workflowName: string; status: string }, button: HTMLButtonElement) {
     opener.current = button;
-    setConfirming({ kind, id: target.id, name: target.workflowName });
+    setConfirming({ kind, id: target.id, name: target.workflowName, waiting: target.status === 'Parked' });
   }
 
   // A link from another page, or the address bar, picks the run. Picking one here writes it back,
@@ -566,7 +579,9 @@ export default function WorkflowRunsPage() {
           title={`${shown.kind === 'cancel' ? 'Cancel' : 'Abandon'} this ${shown.name} run?`}
           description={
             shown.kind === 'cancel'
-              ? 'Actions that have not started will not run. One already out finishes and its outcome is kept. A cancelled run cannot be retried.'
+              ? shown.waiting
+                ? 'The wait ends and nothing after it runs. A cancelled run cannot be retried.'
+                : 'Actions that have not started will not run. One already out finishes and its outcome is kept. A cancelled run cannot be retried.'
               : 'Nothing in it runs again. What already went out is undone by the compensation each action declares, and an action that declares none is reported as not undone.'
           }
           confirmLabel={shown.kind === 'cancel' ? 'Yes, cancel the run' : 'Yes, abandon the run'}

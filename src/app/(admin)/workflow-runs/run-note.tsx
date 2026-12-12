@@ -1,13 +1,27 @@
 import { isRolledBack, isStopped, runFailureKind, type WorkflowRun } from '@/hooks/use-workflow-runs';
+import { waitText } from '@/lib/run-wait';
 
 const CANCELLED = 'Cancelled. Actions that had not started did not run. A cancelled run cannot be retried.';
+
+/**
+ * A run that waits has nothing running and nothing to retry: the way out is the wait ending or a
+ * cancel. The first line is what it waits for, left out when core sent no wait or no description.
+ */
+function waitingNote(description: string | null | undefined): string {
+  const what = waitText(description)?.replace(/[.\s]+$/, '');
+  const rest =
+    'Nothing is running. The run carries on when what it waits for happens or its deadline passes. Retry is not offered while an action waits. Cancel the run to end the wait.';
+  return what ? `Waiting for ${what}. ${rest}` : `Waiting. ${rest}`;
+}
 
 /**
  * What to tell the reader about the run in front of them, in the order the cases matter. An Unknown
  * action comes first: it is the one that asks a person to accept a risk, so its note says what the
  * idempotency key does and does not promise.
  */
-export function runNote(run: Pick<WorkflowRun, 'status' | 'actions' | 'cancelledAt' | 'abandonedAt' | 'compensation'>): string {
+export function runNote(
+  run: Pick<WorkflowRun, 'status' | 'actions' | 'cancelledAt' | 'abandonedAt' | 'compensation'> & Pick<Partial<WorkflowRun>, 'wait'>,
+): string {
   const unknown = run.actions.find((action) => action.status === 'Unknown');
 
   if (run.status === 'Running' || run.status === 'Pending') {
@@ -17,6 +31,7 @@ export function runNote(run: Pick<WorkflowRun, 'status' | 'actions' | 'cancelled
   // invite one is said here.
   if (isRolledBack(run)) return 'Rolled back or abandoned. Its actions are not retried.';
   if (isStopped(run)) return CANCELLED;
+  if (run.status === 'Parked') return waitingNote(run.wait?.description);
   if (unknown) {
     return `The ${unknown.actionType} request timed out, so it may already have gone out. A retry sends the same idempotency key, so a receiver that honours it drops the duplicate. Accepting that risk is a decision only a person can make.`;
   }

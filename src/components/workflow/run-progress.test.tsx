@@ -34,3 +34,18 @@ describe('the run progress strip', () => {
     expect(container).toBeEmptyDOMElement();
   });
 });
+
+describe('a step that waits', () => {
+  it('a waiting step has its own segment colour and the summary says waiting', () => {
+    render(<RunProgressStrip actions={[step('Succeeded'), step('Parked'), step('Pending')]} />);
+
+    const segments = screen.getAllByTestId('progress-segment');
+    expect(segments).toHaveLength(3);
+    expect(segments[1]).toHaveClass('bg-primary/40');
+    expect(segments[1]).not.toHaveClass('bg-border');
+    expect(segments[1]).not.toHaveClass('bg-primary');
+    expect(screen.getByRole('img', { name: '3 actions: 1 succeeded, 1 waiting, 1 pending' })).toBeInTheDocument();
+    expect(progressSummary([step('Parked')])).toBe('1 action: 1 waiting');
+  });
+});
+
