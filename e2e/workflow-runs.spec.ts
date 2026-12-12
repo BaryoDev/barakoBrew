@@ -690,7 +690,7 @@ test.describe('a run that waits', () => {
     await page.getByRole('button', { name: /Approve the claim/ }).click();
 
     await expect(actions(page)).toHaveCount(3, { timeout: 15000 });
-    await expect(page.getByRole('main').getByText("the entry to reach the state 'Published'").first()).toBeVisible();
+    await expect(page.getByText("the entry to reach the state 'Published'").first()).toBeVisible();
     await expect(page.getByText('Until', { exact: true }).first()).toBeVisible();
     await expect(actions(page).nth(1)).toContainText('Waiting');
     await expect(page.getByRole('button', { name: /Retry/ })).toHaveCount(0);
