@@ -167,3 +167,29 @@ test('a run carries retryable on every action, and an execution log carries reda
         expect(erased.status(), 'the entry this spec created could not be erased').toBe(204);
     }
 });
+
+// The first contract version with the Parked status: barakoCMS 6.0, the one that adds the Wait and
+// Decision steps. Held here, as config-export.spec.ts holds its own, so a change to the console's
+// range does not move what this asserts.
+const PARKED_CONTRACT = 17;
+
+test('a 6.0 API counts waiting runs: statusCounts has a Parked key, and the filter accepts it', async ({ request }) => {
+    expect(TOKEN, 'SMOKE_TOKEN must carry the seeded administrator token').not.toBe('');
+
+    const listed = await request.get(`${API}/api/workflow-runs?page=1&pageSize=1`, { headers });
+    expect(listed.status(), 'GET /api/workflow-runs').toBe(200);
+    const contract = Number(listed.headers()['x-api-contract-version']);
+    expect(Number.isInteger(contract), 'the API reports its contract version').toBe(true);
+    // The PR pin is API 4.7.0, which has no Parked status, so this runs on the nightly
+    // (BARAKO_API_TAG=master) and on any pin from 6.0 on.
+    test.skip(contract < PARKED_CONTRACT, `this API is at contract ${contract}, and Parked arrives with ${PARKED_CONTRACT}`);
+
+    const body: { statusCounts?: Record<string, unknown> } = await listed.json();
+    expect(body.statusCounts, 'a 6.0 list carries statusCounts').toBeTruthy();
+    expect(body.statusCounts, 'a 6.0 list counts Parked, which is what shows the Waiting chip').toHaveProperty('Parked');
+    expect(typeof body.statusCounts!.Parked, 'the Parked count is a number').toBe('number');
+
+    // The filter the chip sends. A 5.x API answers 400 to it, which is why the chip waits for the key.
+    const filtered = await request.get(`${API}/api/workflow-runs?page=1&pageSize=1&status=Parked`, { headers });
+    expect(filtered.status(), 'GET /api/workflow-runs?status=Parked').toBe(200);
+});

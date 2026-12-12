@@ -3,14 +3,19 @@
  * it, for the tests of the run counts. Pure data: no mocks in here.
  */
 
-export const RUN_STATUS_NAMES = ['Pending', 'Running', 'Succeeded', 'Failed', 'PartiallyFailed', 'Cancelled'] as const;
+export const RUN_STATUS_NAMES = ['Pending', 'Running', 'Succeeded', 'Failed', 'PartiallyFailed', 'Cancelled', 'Parked'] as const;
 export type RunCounts = Partial<Record<(typeof RUN_STATUS_NAMES)[number], number>>;
 
 const DAY = 86_400_000;
 
-/** Every status present, zero where the test names none, as core sends them. */
-export const allStatuses = (counts: RunCounts = {}) =>
-  Object.fromEntries(RUN_STATUS_NAMES.map((s) => [s, counts[s] ?? 0])) as Record<string, number>;
+/**
+ * Every status present, zero where the test names none, as core 6.0 sends them. `older` is a core
+ * before 6.0, which has no Parked status and so sends no Parked key.
+ */
+export const allStatuses = (counts: RunCounts = {}, older = false) =>
+  Object.fromEntries(
+    RUN_STATUS_NAMES.filter((s) => !older || s !== 'Parked').map((s) => [s, counts[s] ?? 0]),
+  ) as Record<string, number>;
 
 export interface RunsAnswer {
   /** Runs by status created in the window. */
@@ -42,7 +47,7 @@ export function runWindowBody(answer: RunsAnswer, days: number, now: number, ask
     succeededRetainedFrom: answer.succeededRetainedFrom ?? null,
     failedRetainedFrom: answer.failedRetainedFrom ?? null,
   };
-  if (answer.older) return { ...base, statusCounts: allStatuses(answer.current) };
+  if (answer.older) return { ...base, statusCounts: allStatuses(answer.current, true) };
   return {
     ...base,
     statusCounts: allStatuses(answer.current),

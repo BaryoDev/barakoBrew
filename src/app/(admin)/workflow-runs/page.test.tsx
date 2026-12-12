@@ -446,7 +446,7 @@ describe('the status chips', () => {
     expect(within(group).getByRole('button', { name: 'Running, 2 runs' })).toBeInTheDocument();
     expect(within(group).queryByRole('button', { name: /^Pending/ })).toBeNull();
     expect(within(group).queryByRole('button', { name: /^PartiallyFailed/ })).toBeNull();
-    expect(within(group).getAllByRole('button').map((b) => b.textContent?.replace(/\d+$/, ''))).toEqual([
+    expect(within(group).getAllByRole('button').map((b) => b.textContent?.replace(/ \d+$/, ''))).toEqual([
       'Every status', 'Running', 'Failed', 'Partly failed', 'Succeeded', 'Cancelled',
     ]);
   });

@@ -1,5 +1,5 @@
 import { cn } from '@/lib/utils';
-import type { WorkflowActionAttempt } from '@/hooks/use-workflow-runs';
+import { attemptStatusLabel, type WorkflowActionAttempt } from '@/hooks/use-workflow-runs';
 
 type Step = Pick<WorkflowActionAttempt, 'status' | 'nextAttemptAt'>;
 
@@ -14,6 +14,9 @@ export function segmentTone(step: Step): string {
       return 'bg-warning';
     case 'Running':
       return 'bg-primary';
+    case 'Parked':
+      // The accent, lighter than Running's solid: it waits, nothing is in flight.
+      return 'bg-primary/40';
     default:
       return 'bg-border';
   }
@@ -23,7 +26,7 @@ export function segmentTone(step: Step): string {
 export function progressSummary(steps: readonly Step[]): string {
   const counts = new Map<string, number>();
   for (const step of steps) counts.set(step.status, (counts.get(step.status) ?? 0) + 1);
-  const parts = [...counts].map(([status, n]) => `${n} ${status.toLowerCase()}`);
+  const parts = [...counts].map(([status, n]) => `${n} ${attemptStatusLabel(status).toLowerCase()}`);
   return `${steps.length} ${steps.length === 1 ? 'action' : 'actions'}: ${parts.join(', ')}`;
 }
 

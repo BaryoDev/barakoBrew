@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AttemptCard, undoText } from './attempt-card';
 import type { WorkflowActionAttempt } from '@/hooks/use-workflow-runs';
+import { endedWaitBody, waitBody } from '@/test/parked-run-fixture';
 
 // Radix sizes its dialog with one, and jsdom ships no implementation.
 globalThis.ResizeObserver ??= class {
@@ -291,5 +292,103 @@ describe('AttemptCard heading', () => {
     renderCard(attempt({ actionType: 'Webhook', label: null }));
     expect(screen.queryByText('Post to Slack')).toBeNull();
     expect(screen.getByText('Webhook')).toBeInTheDocument();
+  });
+});
+
+describe('AttemptCard for a step that waits', () => {
+  const parked = (overrides: Partial<WorkflowActionAttempt> = {}) =>
+    attempt({ status: 'Parked', attempts: 0, error: null, responseStatus: null, durationMs: null, wait: waitBody(), ...overrides });
+
+  it('reads Waiting, never Parked, and offers no retry', () => {
+    renderCard(parked());
+
+    expect(screen.getByText('Waiting')).toBeInTheDocument();
+    expect(screen.queryByText('Parked')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument();
+  });
+
+  it('shows what it waits for, what it expects and until when', () => {
+    renderCard(parked());
+
+    expect(screen.getByText('Waiting for')).toBeInTheDocument();
+    expect(screen.getByText("the entry to reach the state 'Published'")).toBeInTheDocument();
+    expect(screen.getByText('Expects')).toBeInTheDocument();
+    expect(screen.getByText('Published')).toBeInTheDocument();
+    expect(screen.getByText('Until')).toBeInTheDocument();
+    expect(screen.getByText('Waiting since')).toBeInTheDocument();
+  });
+
+  it('draws the accent node for the step', () => {
+    renderCard(parked());
+
+    expect(screen.getByTestId('timeline-node')).toHaveClass('bg-accent');
+  });
+
+  it('keeps the wait after it ended and says how it ended and what was answered', () => {
+    renderCard(attempt({ status: 'Succeeded', error: null, wait: endedWaitBody({ kind: 'Decision', answer: 'approve' }) }));
+
+    expect(screen.getByText('How it ended')).toBeInTheDocument();
+    expect(screen.getByText('Condition met')).toBeInTheDocument();
+    expect(screen.getByText('Ended at')).toBeInTheDocument();
+    expect(screen.getByText('Answer')).toBeInTheDocument();
+    expect(screen.getByText('approve')).toBeInTheDocument();
+  });
+
+  it('adds no wait rows to a step that never waited', () => {
+    renderCard(attempt({ wait: null }));
+    expect(screen.queryByText('Waiting for')).not.toBeInTheDocument();
+    expect(screen.queryByText('Until')).not.toBeInTheDocument();
+  });
+
+  it('shows the text of a wait as text, and never as a link or markup', () => {
+    const { container } = render(
+      <ol>
+        <AttemptCard
+          attempt={parked({ wait: { kind: '<b>x</b>', description: '<a href="https://evil.example">go</a>', expect: '<script>1</script>' } })}
+          onRetry={vi.fn()}
+          retrying={false}
+        />
+      </ol>,
+    );
+
+    expect(screen.getByText('<a href="https://evil.example">go</a>')).toBeInTheDocument();
+    expect(container.querySelector('a, script, b')).toBeNull();
+  });
+
+  describe('as the clock moves', () => {
+    afterEach(() => vi.useRealTimers());
+
+    it('says the deadline passed once the clock goes past it on a page left open', () => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+      vi.setSystemTime(new Date('2026-12-12T12:00:00'));
+      const deadline = new Date(Date.now() + 60_000).toISOString();
+      renderCard(parked({ wait: waitBody({ deadline }) }));
+
+      expect(screen.getByText(/, in 1 min$/)).toBeInTheDocument();
+      expect(screen.queryByText(/deadline passed/)).toBeNull();
+
+      act(() => {
+        vi.advanceTimersByTime(90_000);
+      });
+
+      expect(screen.getByText(/, deadline passed$/)).toBeInTheDocument();
+      expect(screen.queryByText(/, in 1 min$/)).toBeNull();
+    });
+
+    it('does not tick for a step that is not waiting', () => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+      renderCard(attempt({ status: 'Cancelled', wait: waitBody() }));
+
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
+  it('a Cancelled step that kept an open wait shows the deadline and when it was parked, and no clock words', () => {
+    renderCard(attempt({ status: 'Cancelled', error: null, wait: waitBody({ deadline: new Date(Date.now() - 3_600_000).toISOString() }) }));
+
+    expect(screen.getByText('Deadline')).toBeInTheDocument();
+    expect(screen.getByText('Parked at')).toBeInTheDocument();
+    expect(screen.queryByText('Until')).not.toBeInTheDocument();
+    expect(screen.queryByText(/deadline passed/)).not.toBeInTheDocument();
   });
 });

@@ -2,6 +2,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { authed, unauthed, stubShell, stubContentTypes, EMPTY_PAGE, pageOf } from './helpers';
+import { countsWith, parkedRun } from '../src/test/parked-run-fixture';
 
 /**
  * Accessibility checks on the routes an editor actually lives in.
@@ -548,6 +549,28 @@ test.describe('accessibility', () => {
         // The question a permanent failure asks before it retries.
         await page.getByRole('button', { name: /Retry action 2/ }).click();
         await expect(page.getByRole('alertdialog')).toBeVisible();
+        await scan(page);
+    });
+
+    test('the workflow runs screen, with a waiting run open', async ({ page }) => {
+        await authed(page);
+        await stubShell(page);
+
+        const waiting = parkedRun({ id: 'run-waiting' });
+        await page.route(/\/api\/workflow-runs(\?|$)/, (r) =>
+            r.fulfill({ json: { ...pageOf([waiting]), statusCounts: countsWith({ Parked: 1 }) } })
+        );
+        await page.route(/\/api\/workflow-runs\/[^/]+$/, (r) => r.fulfill({ json: waiting }));
+
+        await page.goto('/workflow-runs');
+        await expect(page.getByRole('heading', { name: 'Workflow runs' })).toBeVisible({ timeout: 15000 });
+
+        // Opened, so the scan sees the accent Waiting badge (the run's and the step's), the wait
+        // facts, the note and Cancel run, and the Waiting chip with its count.
+        await page.getByRole('button', { name: /Approve the claim/ }).click();
+        await expect(page.getByRole('list', { name: 'Actions' }).getByRole('listitem')).toHaveCount(3);
+        await expect(page.getByRole('button', { name: 'Cancel run' })).toBeVisible();
+        await expect(page.getByRole('button', { name: /^Waiting, 1 run$/ })).toBeVisible();
         await scan(page);
     });
 
