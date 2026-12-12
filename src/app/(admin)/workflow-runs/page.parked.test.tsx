@@ -116,6 +116,8 @@ describe('the Waiting chip', () => {
     await screen.findByRole('button', { name: /Approve the claim/ });
 
     expect(within(chips()).getByRole('button', { name: 'Waiting, 2 runs' })).toBeInTheDocument();
+    // The visible text is part of the name, with a space before the count, or axe flags the chip.
+    expect(within(chips()).getByRole('button', { name: 'Waiting, 2 runs' })).toHaveTextContent('Waiting 2');
     expect(within(chips()).getByTestId('count-Parked')).toHaveTextContent('2');
     // Every status already sums all of them, Parked included.
     expect(within(chips()).getByTestId('count-all')).toHaveTextContent('7');
