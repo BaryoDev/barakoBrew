@@ -1,6 +1,6 @@
 # Pinned by digest so a moved tag cannot change what the build starts from. Dependabot's docker
 # entry bumps the tag and the digest together.
-FROM node:22.23.5-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS base
+FROM node:22.24.0-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS base
 
 # Install dependencies only when needed
 FROM base AS deps
@@ -68,6 +68,10 @@ WORKDIR /app
 ENV NODE_ENV=production
 # Uncomment the following line in case you want to disable telemetry during runtime.
 # ENV NEXT_TELEMETRY_DISABLED=1
+
+# The node image still carries busybox 1.38.0-r9, and Alpine fixed CVE-2026-124747 in r12. Naming the
+# lowest version makes the build fail rather than keep the old one. Drop this once the base has it.
+RUN apk add --no-cache 'busybox>=1.38.0-r12' 'busybox-binsh>=1.38.0-r12' 'ssl_client>=1.38.0-r12'
 
 RUN addgroup --system --gid 1001 nodejs
 RUN adduser --system --uid 1001 nextjs
