@@ -36,6 +36,10 @@ moved. Which API a console works against is stated per release instead.
 - The upload tray is emptied when you switch tenant, sign out or another person's session arrives: waiting files are dropped, uploads in flight are stopped, and finished and failed rows go too. A file queued in one tenant is never sent with the token of the next, because each file also remembers the tenant and person it was queued under and is not sent under any other.
 - When a session refresh returns a different person's session (another tab signed in as someone else), the console empties its cache, including the person's own list of tenants, and reads what is on screen again as the new person. A request sent as one tenant or person is not sent again under another's token after a refresh, and the run list's poll, its counts read and a module card's refresh drop an answer that arrives after the session changed.
 
+### Security
+
+- The image builds on `node:22.24.0-alpine` and installs the fixed busybox (CVE-2026-124747), which that base does not carry yet.
+
 ## [1.16.0] - 2026-12-05
 
 **Speaks API contracts 1 to 17, which covers barakoCMS 4.0.1 to 5.10.0.** On barakoCMS 5.0.0 and later, Settings export and import go through the config routes and need the `manage_config` capability (import also needs `import_content`), so a role that could import in 1.15.0 may see the buttons disabled.
